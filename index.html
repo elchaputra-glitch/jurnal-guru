@@ -3,207 +3,293 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Jurnal Harian & Administrasi Guru</title>
-  <!-- Tailwind CSS CDN -->
+  <title>GuruBox — Dasbor Administrasi & Jurnal Guru</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
-  <!-- Supabase JS Client CDN -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
-    /* Styling Khusus Hasil AI agar rapi seperti dokumen Word */
-    .ai-document table {
-      width: 100%;
-      border-collapse: collapse;
-      margin: 12px 0;
-      font-size: 0.9rem;
-    }
-    .ai-document th, .ai-document td {
-      border: 1px solid #cbd5e1;
-      padding: 8px 10px;
-      text-align: left;
-    }
-    .ai-document th {
-      background-color: #f1f5f9;
-      font-weight: 600;
-    }
-    .ai-document h3 {
-      font-size: 1.15rem;
-      font-weight: 700;
-      margin-top: 14px;
-      margin-bottom: 6px;
-      color: #1e293b;
-    }
-    .ai-document ul, .ai-document ol {
-      margin-left: 20px;
-      margin-bottom: 10px;
-      list-style-type: disc;
-    }
-    .ai-document ol {
-      list-style-type: decimal;
-    }
+    .ai-document table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 0.9rem; }
+    .ai-document th, .ai-document td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; }
+    .ai-document th { background-color: #f1f5f9; font-weight: 600; }
+    .ai-document h3 { font-size: 1.15rem; font-weight: 700; margin-top: 14px; margin-bottom: 6px; color: #0f172a; }
+    .ai-document ul, .ai-document ol { margin-left: 20px; margin-bottom: 10px; list-style-type: disc; }
+    .ai-document ol { list-style-type: decimal; }
 
-    /* Styling Khusus Cetak PDF Laporan Kepala Sekolah */
     @media print {
-      body {
-        background: white !important;
-        color: black !important;
-      }
-      .no-print {
-        display: none !important;
-      }
-      .print-only {
-        display: block !important;
-      }
-      .print-container {
-        box-shadow: none !important;
-        border: none !important;
-        padding: 0 !important;
-        margin: 0 !important;
-        width: 100% !important;
-      }
-      table {
-        font-size: 11px !important;
-      }
-      th, td {
-        border: 1px solid #000 !important;
-        padding: 6px !important;
-      }
+      body { background: white !important; color: black !important; }
+      .no-print { display: none !important; }
+      .print-only { display: block !important; }
+      main { margin-left: 0 !important; padding: 0 !important; }
+      .print-container { box-shadow: none !important; border: none !important; padding: 0 !important; }
+      table { font-size: 11px !important; width: 100% !important; }
+      th, td { border: 1px solid #000 !important; padding: 6px !important; }
     }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-800 font-sans min-h-screen flex flex-col">
 
-  <!-- TOAST NOTIFICATION -->
-  <div id="toast" class="fixed bottom-5 right-5 z-50 hidden items-center gap-2 px-4 py-3 rounded-lg shadow-lg text-white text-sm font-medium transition-all"></div>
+  <!-- TOAST -->
+  <div id="toast" class="fixed bottom-5 right-5 z-50 hidden items-center gap-2 px-4 py-3 rounded-xl shadow-lg text-white text-sm font-medium"></div>
 
-  <!-- ================= AUTH SECTION (LOGIN / REGISTER) ================= -->
-  <section id="auth-section" class="flex-1 flex items-center justify-center p-4">
+  <!-- ================= AUTH SECTION ================= -->
+  <section id="auth-section" class="flex-1 flex items-center justify-center p-4 bg-gradient-to-br from-emerald-50 via-white to-slate-100">
     <div class="bg-white w-full max-w-md rounded-2xl shadow-sm border border-slate-200 p-6 sm:p-8">
-      <div class="flex items-center justify-center w-12 h-12 rounded-xl bg-indigo-600 text-white mx-auto mb-4">
-        <i data-lucide="book-open-check" class="w-6 h-6"></i>
+      <div class="flex items-center justify-center w-12 h-12 rounded-xl bg-emerald-600 text-white mx-auto mb-4 shadow-sm">
+        <i data-lucide="layout-grid" class="w-6 h-6"></i>
       </div>
-      <h1 class="text-2xl font-bold text-center text-slate-900">Jurnal Guru Digital</h1>
-      <p class="text-sm text-center text-slate-500 mt-1 mb-6">Kelola jurnal mengajar & administrasi kelas berbasis AI</p>
+      <h1 class="text-2xl font-bold text-center text-slate-900">GuruBox Digital</h1>
+      <p class="text-sm text-center text-slate-500 mt-1 mb-6">Pusat Administrasi, Jurnal, Absensi & AI Guru</p>
 
-      <!-- Tabs Login / Register -->
       <div class="grid grid-cols-2 bg-slate-100 p-1 rounded-lg mb-6">
-        <button id="tab-login" onclick="switchAuthMode('login')" class="py-2 text-sm font-semibold rounded-md bg-white text-indigo-600 shadow-sm transition">Masuk</button>
+        <button id="tab-login" onclick="switchAuthMode('login')" class="py-2 text-sm font-semibold rounded-md bg-white text-emerald-700 shadow-sm transition">Masuk</button>
         <button id="tab-register" onclick="switchAuthMode('register')" class="py-2 text-sm font-semibold rounded-md text-slate-600 hover:text-slate-900 transition">Daftar Baru</button>
       </div>
 
       <form id="auth-form" class="space-y-4">
         <div id="nama-field" class="hidden">
           <label class="block text-sm font-medium text-slate-700 mb-1">Nama Lengkap & Gelar</label>
-          <input type="text" id="auth-nama" placeholder="Contoh: Budi Santoso, S.Pd." class="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none text-sm" />
+          <input type="text" id="auth-nama" placeholder="Contoh: Ahmad Fauzi, S.Pd." class="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-emerald-500 outline-none text-sm" />
         </div>
         <div>
           <label class="block text-sm font-medium text-slate-700 mb-1">Email Guru</label>
-          <input type="email" id="auth-email" required placeholder="guru@sekolah.sch.id" class="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none text-sm" />
+          <input type="email" id="auth-email" required placeholder="guru@sekolah.sch.id" class="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-emerald-500 outline-none text-sm" />
         </div>
         <div>
           <label class="block text-sm font-medium text-slate-700 mb-1">Password</label>
-          <input type="password" id="auth-password" required minlength="6" placeholder="Minimal 6 karakter" class="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none text-sm" />
+          <input type="password" id="auth-password" required minlength="6" placeholder="Minimal 6 karakter" class="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-emerald-500 outline-none text-sm" />
         </div>
-        <button type="submit" id="auth-submit-btn" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-lg transition flex items-center justify-center gap-2 text-sm">
-          <span>Masuk ke Aplikasi</span>
+        <button type="submit" id="auth-submit-btn" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 rounded-lg transition flex items-center justify-center gap-2 text-sm">
+          <span>Masuk ke Dasbor</span>
           <i data-lucide="arrow-right" class="w-4 h-4"></i>
         </button>
       </form>
     </div>
   </section>
 
-  <!-- ================= MAIN APP SECTION ================= -->
-  <div id="app-section" class="hidden flex-1 flex flex-col">
-    
-    <!-- NAVBAR -->
-    <header class="bg-white border-b border-slate-200 sticky top-0 z-30 no-print">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
-        <div class="flex items-center gap-2.5">
-          <div class="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center">
-            <i data-lucide="graduation-cap" class="w-5 h-5"></i>
+  <!-- ================= MAIN APP (SIDEBAR + CONTENT) ================= -->
+  <div id="app-section" class="hidden flex-1 flex min-h-screen">
+
+    <!-- MOBILE HEADER -->
+    <div class="lg:hidden fixed top-0 inset-x-0 h-14 bg-white border-b border-slate-200 z-30 px-4 flex items-center justify-between no-print">
+      <div class="flex items-center gap-2">
+        <div class="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center">
+          <i data-lucide="layout-grid" class="w-4 h-4"></i>
+        </div>
+        <span class="font-bold text-slate-900">GuruBox</span>
+      </div>
+      <button onclick="toggleSidebar()" class="p-2 rounded-lg text-slate-600 hover:bg-slate-100">
+        <i data-lucide="menu" class="w-5 h-5"></i>
+      </button>
+    </div>
+
+    <!-- SIDEBAR BACKDROP (MOBILE) -->
+    <div id="sidebar-backdrop" onclick="toggleSidebar()" class="fixed inset-0 bg-slate-900/40 z-30 hidden lg:hidden no-print"></div>
+
+    <!-- SIDEBAR NAVIGASI -->
+    <aside id="sidebar" class="fixed lg:sticky top-0 left-0 z-40 h-screen w-64 bg-white border-r border-slate-200 flex flex-col justify-between transform -translate-x-full lg:translate-x-0 transition-transform duration-200 no-print">
+      <div>
+        <!-- Brand Logo -->
+        <div class="h-16 px-5 flex items-center gap-3 border-b border-slate-100">
+          <div class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm">
+            <i data-lucide="layout-grid" class="w-5 h-5"></i>
           </div>
           <div>
-            <span class="font-bold text-slate-900 block leading-tight">Jurnal Guru</span>
-            <span id="user-display-name" class="text-xs text-slate-500 block">Memuat profil...</span>
+            <span class="font-bold text-slate-900 block leading-tight">GuruBox</span>
+            <span class="text-[11px] font-medium text-emerald-600 block">Administrasi Digital</span>
           </div>
         </div>
 
-        <!-- Menu Navigasi Utama -->
-        <nav class="flex items-center gap-1 sm:gap-2">
-          <button onclick="switchMainTab('jurnal')" id="nav-jurnal" class="px-3 py-2 rounded-lg text-sm font-semibold bg-indigo-50 text-indigo-700 flex items-center gap-1.5">
-            <i data-lucide="clipboard-list" class="w-4 h-4"></i>
+        <!-- Menu Links -->
+        <nav class="p-3 space-y-1">
+          <p class="px-3 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Menu Utama</p>
+          <button onclick="switchView('beranda')" id="nav-beranda" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold bg-emerald-50 text-emerald-700">
+            <i data-lucide="home" class="w-4 h-4"></i>
+            <span>Beranda</span>
+          </button>
+          <button onclick="switchView('jurnal')" id="nav-jurnal" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-50">
+            <i data-lucide="book-open" class="w-4 h-4"></i>
             <span>Jurnal Mengajar</span>
           </button>
-          <button onclick="switchMainTab('ai')" id="nav-ai" class="px-3 py-2 rounded-lg text-sm font-semibold text-slate-600 hover:bg-slate-100 flex items-center gap-1.5">
-            <i data-lucide="sparkles" class="w-4 h-4 text-amber-500"></i>
-            <span>Generator AI</span>
+          <button onclick="switchView('absensi')" id="nav-absensi" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-50">
+            <i data-lucide="user-check" class="w-4 h-4"></i>
+            <span>Absensi & Siswa</span>
           </button>
-          <button onclick="handleLogout()" title="Keluar" class="ml-2 p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition">
-            <i data-lucide="log-out" class="w-5 h-5"></i>
+          <button onclick="switchView('nilai')" id="nav-nilai" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-50">
+            <i data-lucide="award" class="w-4 h-4"></i>
+            <span>Rekap Nilai / Leger</span>
+          </button>
+
+          <p class="px-3 pt-4 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Perencanaan & AI</p>
+          <button onclick="switchView('ai')" id="nav-ai" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-50">
+            <i data-lucide="sparkles" class="w-4 h-4 text-amber-500"></i>
+            <span>Perangkat Ajar AI</span>
+          </button>
+          <button onclick="switchView('template')" id="nav-template" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-50">
+            <i data-lucide="folder-kanban" class="w-4 h-4"></i>
+            <span>Pustaka Template</span>
+          </button>
+
+          <p class="px-3 pt-4 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Pengaturan</p>
+          <button onclick="switchView('profil')" id="nav-profil" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-50">
+            <i data-lucide="building-2" class="w-4 h-4"></i>
+            <span>Profil & Kop Surat</span>
           </button>
         </nav>
       </div>
-    </header>
+
+      <!-- User Footer -->
+      <div class="p-3 border-t border-slate-100">
+        <div class="bg-slate-50 rounded-xl p-3 flex items-center justify-between">
+          <div class="min-w-0 pr-2">
+            <p id="user-display-name" class="text-xs font-bold text-slate-800 truncate">Guru</p>
+            <p id="user-school-display" class="text-[11px] text-slate-500 truncate">Atur Kop Surat</p>
+          </div>
+          <button onclick="handleLogout()" title="Keluar" class="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition">
+            <i data-lucide="log-out" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </div>
+    </aside>
 
     <!-- KONTEN UTAMA -->
-    <main class="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 flex-1">
+    <main class="flex-1 pt-16 lg:pt-0 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
 
-      <!-- ==================== TAB 1: JURNAL MENGAJAR ==================== -->
-      <div id="view-jurnal" class="space-y-6">
-        
-        <!-- Form Input / Edit Jurnal -->
-        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 sm:p-6 no-print">
+      <!-- ==================== VIEW 1: BERANDA DASBOR ==================== -->
+      <div id="view-beranda" class="view-section space-y-6">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h1 class="text-2xl font-bold text-slate-900">Selamat Datang, <span id="welcome-name" class="text-emerald-700">Guru</span>!</h1>
+            <p class="text-sm text-slate-500 mt-0.5">Ringkasan aktivitas mengajar dan administrasi kelas Anda.</p>
+          </div>
+          <div class="flex gap-2">
+            <button onclick="switchView('jurnal')" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 shadow-sm">
+              <i data-lucide="plus" class="w-4 h-4"></i>
+              <span>Isi Jurnal Hari Ini</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Kartu Metrik Cepat (Seperti di Video) -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+            <div class="flex items-center justify-between mb-3">
+              <span class="text-xs font-semibold text-slate-500 uppercase">Total Jurnal</span>
+              <div class="p-2 rounded-lg bg-emerald-50 text-emerald-600"><i data-lucide="book-check" class="w-4 h-4"></i></div>
+            </div>
+            <p id="stat-total-jurnal" class="text-2xl font-bold text-slate-900">0</p>
+            <p class="text-xs text-slate-500 mt-1">Pertemuan tercatat</p>
+          </div>
+
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+            <div class="flex items-center justify-between mb-3">
+              <span class="text-xs font-semibold text-slate-500 uppercase">Total Siswa</span>
+              <div class="p-2 rounded-lg bg-blue-50 text-blue-600"><i data-lucide="users" class="w-4 h-4"></i></div>
+            </div>
+            <p id="stat-total-siswa" class="text-2xl font-bold text-slate-900">0</p>
+            <p id="stat-total-kelas" class="text-xs text-slate-500 mt-1">Dari 0 kelas terdaftar</p>
+          </div>
+
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+            <div class="flex items-center justify-between mb-3">
+              <span class="text-xs font-semibold text-slate-500 uppercase">Kehadiran Hari Ini</span>
+              <div class="p-2 rounded-lg bg-teal-50 text-teal-600"><i data-lucide="user-check" class="w-4 h-4"></i></div>
+            </div>
+            <p id="stat-kehadiran" class="text-2xl font-bold text-slate-900">-</p>
+            <p class="text-xs text-slate-500 mt-1">Persentase hadir hari ini</p>
+          </div>
+
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+            <div class="flex items-center justify-between mb-3">
+              <span class="text-xs font-semibold text-slate-500 uppercase">Status Kop Surat</span>
+              <div class="p-2 rounded-lg bg-amber-50 text-amber-600"><i data-lucide="file-badge" class="w-4 h-4"></i></div>
+            </div>
+            <p id="stat-kop" class="text-base font-bold text-slate-900 truncate">Belum Diatur</p>
+            <button onclick="switchView('profil')" class="text-xs text-emerald-600 font-semibold hover:underline mt-1">Lengkapi identitas →</button>
+          </div>
+        </div>
+
+        <!-- Pintasan Dokumen Siap Cetak & Aktivitas Terbaru -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+            <div class="flex items-center justify-between mb-4">
+              <h2 class="font-bold text-slate-900">Jurnal Mengajar Terbaru</h2>
+              <button onclick="switchView('jurnal')" class="text-xs font-semibold text-emerald-600 hover:underline">Lihat Semua</button>
+            </div>
+            <div id="recent-jurnal-list" class="space-y-3">
+              <p class="text-sm text-slate-400">Belum ada aktivitas jurnal.</p>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
+            <h2 class="font-bold text-slate-900 mb-2">Pintasan Cepat AI</h2>
+            <button onclick="quickAI('Prota & Promes')" class="w-full p-3 rounded-xl border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/50 text-left transition flex items-center justify-between">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">Buat Prota & Promes</p>
+                <p class="text-xs text-slate-500">Susun program tahunan/semester</p>
+              </div>
+              <i data-lucide="chevron-right" class="w-4 h-4 text-slate-400"></i>
+            </button>
+            <button onclick="quickAI('Modul Ajar')" class="w-full p-3 rounded-xl border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/50 text-left transition flex items-center justify-between">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">Generator Modul Ajar</p>
+                <p class="text-xs text-slate-500">Lengkap dengan langkah & asesmen</p>
+              </div>
+              <i data-lucide="chevron-right" class="w-4 h-4 text-slate-400"></i>
+            </button>
+            <button onclick="quickAI('LKPD')" class="w-full p-3 rounded-xl border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/50 text-left transition flex items-center justify-between">
+              <div>
+                <p class="text-sm font-semibold text-slate-800">Buat LKPD Siswa</p>
+                <p class="text-xs text-slate-500">Lembar kerja siap cetak ke Word</p>
+              </div>
+              <i data-lucide="chevron-right" class="w-4 h-4 text-slate-400"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 2: JURNAL MENGAJAR ==================== -->
+      <div id="view-jurnal" class="view-section hidden space-y-6">
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6 no-print">
           <div class="flex items-center justify-between mb-4">
             <h2 id="form-jurnal-title" class="text-lg font-bold text-slate-900 flex items-center gap-2">
-              <i data-lucide="pen-square" class="w-5 h-5 text-indigo-600"></i>
-              <span>Catat Jurnal Mengajar Baru</span>
+              <i data-lucide="pen-square" class="w-5 h-5 text-emerald-600"></i>
+              <span>Catat Jurnal Mengajar</span>
             </h2>
-            <button type="button" id="btn-cancel-edit" onclick="resetJurnalForm()" class="hidden text-xs font-semibold text-slate-500 hover:text-slate-800 px-2.5 py-1 rounded bg-slate-100">
-              Batal Edit
-            </button>
+            <button type="button" id="btn-cancel-edit" onclick="resetJurnalForm()" class="hidden text-xs font-semibold text-slate-500 hover:text-slate-800 px-2.5 py-1 rounded bg-slate-100">Batal Edit</button>
           </div>
 
           <form id="jurnal-form" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <input type="hidden" id="jurnal-id" />
-            
             <div>
               <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Tanggal</label>
-              <input type="date" id="jurnal-tanggal" required class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+              <input type="date" id="jurnal-tanggal" required class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
             </div>
-
             <div>
               <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Jam Ke-</label>
-              <input type="text" id="jurnal-jam" required placeholder="Contoh: 1 - 2" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+              <input type="text" id="jurnal-jam" required placeholder="Contoh: 1 - 2" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
             </div>
-
             <div>
               <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Kelas</label>
-              <input type="text" id="jurnal-kelas" required placeholder="Contoh: X IPA 1" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+              <input type="text" id="jurnal-kelas" required placeholder="Contoh: VIII-A" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
             </div>
-
             <div>
               <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Mata Pelajaran</label>
-              <input type="text" id="jurnal-mapel" required placeholder="Contoh: Matematika" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+              <input type="text" id="jurnal-mapel" required placeholder="Contoh: IPA" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
             </div>
-
             <div class="sm:col-span-2">
               <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Materi / Topik Pembelajaran</label>
-              <input type="text" id="jurnal-materi" required placeholder="Contoh: Persamaan Kuadrat dan Akar-akarnya" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+              <input type="text" id="jurnal-materi" required placeholder="Contoh: Sistem Pernapasan Manusia" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
             </div>
-
             <div class="sm:col-span-2">
               <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Kehadiran Siswa</label>
-              <input type="text" id="jurnal-kehadiran" required placeholder="Contoh: Hadir 30, Sakit 1 (Andi), Izin 1 (Siti)" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+              <input type="text" id="jurnal-kehadiran" required placeholder="Contoh: Hadir 30, Sakit 1 (Budi)" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
             </div>
-
             <div class="sm:col-span-2 lg:col-span-3">
-              <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Catatan / Refleksi Pembelajaran</label>
-              <input type="text" id="jurnal-refleksi" placeholder="Contoh: Siswa antusias berdiskusi kelompok, perlu latihan tambahan pada soal cerita." class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+              <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Catatan / Refleksi</label>
+              <input type="text" id="jurnal-refleksi" placeholder="Catatan ketercapaian pembelajaran..." class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
             </div>
-
             <div class="flex items-end">
-              <button type="submit" id="btn-save-jurnal" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 px-4 rounded-lg text-sm transition flex items-center justify-center gap-2 h-[38px]">
+              <button type="submit" id="btn-save-jurnal" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 px-4 rounded-lg text-sm transition flex items-center justify-center gap-2 h-[38px]">
                 <i data-lucide="save" class="w-4 h-4"></i>
                 <span>Simpan Jurnal</span>
               </button>
@@ -211,39 +297,41 @@
           </form>
         </div>
 
-        <!-- Tabel Rekap & Export Laporan -->
-        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 sm:p-6 print-container">
-          
-          <!-- Kop Laporan Khusus Saat Dicetak PDF -->
-          <div class="hidden print-only mb-6 border-b-2 border-black pb-3">
-            <h1 class="text-xl font-bold uppercase text-center">Laporan Jurnal Harian Mengajar Guru</h1>
-            <div class="mt-3 text-sm flex justify-between">
-              <p><strong>Nama Guru:</strong> <span id="print-nama-guru">-</span></p>
-              <p><strong>Periode Laporan:</strong> <span id="print-periode">Semua Data</span></p>
+        <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6 print-container">
+          <!-- KOP SURAT OTOMATIS SAAT PRINT -->
+          <div class="hidden print-only mb-6">
+            <div class="text-center border-b-2 border-black pb-3 mb-4">
+              <h2 id="print-kop-sekolah" class="text-lg font-bold uppercase">PEMERINTAH KABUPATEN/KOTA — NAMA SEKOLAH</h2>
+              <p id="print-kop-alamat" class="text-xs">Alamat Sekolah Belum Diatur di Menu Profil</p>
+            </div>
+            <h1 class="text-base font-bold uppercase text-center underline">LAPORAN JURNAL HARIAN MENGAJAR GURU</h1>
+            <div class="mt-3 text-xs flex justify-between">
+              <div>
+                <p><strong>Nama Guru:</strong> <span id="print-nama-guru">-</span></p>
+                <p><strong>NIP:</strong> <span id="print-nip-guru">-</span></p>
+              </div>
+              <p><strong>Periode:</strong> <span id="print-periode">Semua Data</span></p>
             </div>
           </div>
 
-          <!-- Toolbar Filter & Tombol Export -->
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5 no-print">
             <div class="flex items-center gap-3">
               <h3 class="text-lg font-bold text-slate-900">Rekap Jurnal Mengajar</h3>
-              <input type="month" id="filter-bulan" onchange="renderJurnalTable()" title="Filter berdasarkan bulan" class="px-3 py-1.5 rounded-lg border border-slate-300 text-sm text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500" />
-              <button onclick="document.getElementById('filter-bulan').value=''; renderJurnalTable();" class="text-xs text-indigo-600 hover:underline">Semua</button>
+              <input type="month" id="filter-bulan" onchange="renderJurnalTable()" class="px-3 py-1.5 rounded-lg border border-slate-300 text-sm text-slate-700 outline-none" />
+              <button onclick="document.getElementById('filter-bulan').value=''; renderJurnalTable();" class="text-xs text-emerald-600 font-semibold hover:underline">Semua</button>
             </div>
-
             <div class="flex flex-wrap items-center gap-2">
-              <button onclick="exportToCSV()" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition">
+              <button onclick="exportToCSV()" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5">
                 <i data-lucide="file-spreadsheet" class="w-4 h-4"></i>
                 <span>Export CSV / Excel</span>
               </button>
-              <button onclick="printLaporanPDF()" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition">
+              <button onclick="printLaporanPDF()" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5">
                 <i data-lucide="printer" class="w-4 h-4"></i>
                 <span>Cetak PDF</span>
               </button>
             </div>
           </div>
 
-          <!-- Tabel Data -->
           <div class="overflow-x-auto">
             <table class="w-full text-left border-collapse">
               <thead>
@@ -252,120 +340,306 @@
                   <th class="py-3 px-3 font-semibold">Tanggal</th>
                   <th class="py-3 px-3 font-semibold">Jam</th>
                   <th class="py-3 px-3 font-semibold">Kelas</th>
-                  <th class="py-3 px-3 font-semibold">Mata Pelajaran</th>
+                  <th class="py-3 px-3 font-semibold">Mapel</th>
                   <th class="py-3 px-3 font-semibold">Materi</th>
                   <th class="py-3 px-3 font-semibold">Kehadiran</th>
                   <th class="py-3 px-3 font-semibold">Refleksi</th>
                   <th class="py-3 px-3 font-semibold text-center no-print">Aksi</th>
                 </tr>
               </thead>
-              <tbody id="jurnal-tbody" class="divide-y divide-slate-200 text-sm">
-                <tr>
-                  <td colspan="9" class="py-8 text-center text-slate-400">Memuat data jurnal...</td>
-                </tr>
-              </tbody>
+              <tbody id="jurnal-tbody" class="divide-y divide-slate-200 text-sm"></tbody>
             </table>
           </div>
 
-          <!-- Kolom Tanda Tangan Khusus Saat Dicetak PDF -->
-          <div class="hidden print-only mt-10 grid grid-cols-2 text-sm text-center">
+          <div class="hidden print-only mt-10 grid grid-cols-2 text-xs text-center">
             <div>
               <p>Mengetahui,</p>
               <p>Kepala Sekolah</p>
               <br><br><br>
-              <p class="font-bold underline">( ................................................ )</p>
-              <p>NIP.</p>
+              <p class="font-bold underline" id="print-ttd-kepsek">( ........................................ )</p>
+              <p>NIP. <span id="print-nip-kepsek">-</span></p>
             </div>
             <div>
               <p>Guru Mata Pelajaran,</p>
               <p>&nbsp;</p>
               <br><br><br>
-              <p class="font-bold underline" id="print-ttd-guru">( ................................................ )</p>
+              <p class="font-bold underline" id="print-ttd-guru">( ........................................ )</p>
+              <p>NIP. <span id="print-ttd-nip-guru">-</span></p>
             </div>
           </div>
-
         </div>
       </div>
 
-      <!-- ==================== TAB 2: GENERATOR ADMINISTRASI AI ==================== -->
-      <div id="view-ai" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
-        
-        <!-- Panel Input Generator AI -->
-        <div class="lg:col-span-4 bg-white rounded-xl shadow-sm border border-slate-200 p-5 sm:p-6 h-fit">
-          <div class="flex items-center gap-2 mb-4">
-            <div class="p-2 rounded-lg bg-amber-100 text-amber-600">
-              <i data-lucide="wand-2" class="w-5 h-5"></i>
+      <!-- ==================== VIEW 3: ABSENSI & DATA SISWA ==================== -->
+      <div id="view-absensi" class="view-section hidden space-y-6">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <!-- Tambah Siswa -->
+          <div class="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm h-fit">
+            <h2 class="text-base font-bold text-slate-900 mb-3 flex items-center gap-2">
+              <i data-lucide="user-plus" class="w-4 h-4 text-emerald-600"></i>
+              <span>Tambah Data Siswa</span>
+            </h2>
+            <form id="siswa-form" class="space-y-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Kelas</label>
+                <input type="text" id="siswa-kelas" required placeholder="Contoh: VIII-A" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">NIS (Opsional)</label>
+                <input type="text" id="siswa-nis" placeholder="Nomor Induk Siswa" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Nama Lengkap Siswa</label>
+                <input type="text" id="siswa-nama" required placeholder="Nama Siswa" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
+              </div>
+              <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 rounded-lg text-sm transition">
+                + Tambahkan Siswa
+              </button>
+            </form>
+          </div>
+
+          <!-- Lembar Absensi Klik Cepat -->
+          <div class="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div>
+                <h2 class="text-base font-bold text-slate-900">Absensi Harian Kelas</h2>
+                <p class="text-xs text-slate-500">Klik tombol H / S / I / A untuk mencatat otomatis</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <select id="absensi-filter-kelas" onchange="renderAbsensiTable()" class="px-3 py-1.5 rounded-lg border border-slate-300 text-sm bg-white">
+                  <option value="">Semua Kelas</option>
+                </select>
+                <input type="date" id="absensi-tanggal" onchange="fetchAbsensi()" class="px-3 py-1.5 rounded-lg border border-slate-300 text-sm" />
+              </div>
             </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="bg-slate-100 text-slate-700 text-xs uppercase border-y border-slate-200">
+                    <th class="py-2.5 px-3">Kelas</th>
+                    <th class="py-2.5 px-3">Nama Siswa</th>
+                    <th class="py-2.5 px-3 text-center">Status Kehadiran</th>
+                    <th class="py-2.5 px-3 text-center">Hapus</th>
+                  </tr>
+                </thead>
+                <tbody id="absensi-tbody" class="divide-y divide-slate-200 text-sm"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 4: REKAP NILAI / LEGER ==================== -->
+      <div id="view-nilai" class="view-section hidden space-y-6">
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
             <div>
-              <h2 class="text-base font-bold text-slate-900">Asisten Administrasi AI</h2>
-              <p class="text-xs text-slate-500">Ditenagai Gemini 3.5 Flash-Lite</p>
+              <h2 class="text-lg font-bold text-slate-900">Rekap Nilai & Leger Siswa</h2>
+              <p class="text-xs text-slate-500">Nilai di bawah 75 otomatis ditandai merah sebagai indikator remedial.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <select id="nilai-filter-kelas" onchange="renderNilaiTable()" class="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white">
+                <option value="">Pilih Kelas...</option>
+              </select>
+              <input type="text" id="nilai-mapel" value="Mata Pelajaran Umum" onchange="fetchNilai()" placeholder="Nama Mata Pelajaran" class="px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+              <button onclick="exportNilaiCSV()" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-1.5">
+                <i data-lucide="file-spreadsheet" class="w-4 h-4"></i>
+                <span>Export Excel</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="bg-slate-100 text-slate-700 text-xs uppercase border-y border-slate-200">
+                  <th class="py-3 px-3">No</th>
+                  <th class="py-3 px-3">Kelas</th>
+                  <th class="py-3 px-3">Nama Siswa</th>
+                  <th class="py-3 px-3 w-24 text-center">Tugas</th>
+                  <th class="py-3 px-3 w-24 text-center">UH</th>
+                  <th class="py-3 px-3 w-24 text-center">STS</th>
+                  <th class="py-3 px-3 w-24 text-center">SAS</th>
+                  <th class="py-3 px-3 text-center">Rata-rata</th>
+                  <th class="py-3 px-3 text-center">Simpan</th>
+                </tr>
+              </thead>
+              <tbody id="nilai-tbody" class="divide-y divide-slate-200 text-sm"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 5: PERANGKAT AJAR AI ==================== -->
+      <div id="view-ai" class="view-section hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div class="lg:col-span-4 bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6 h-fit">
+          <div class="flex items-center gap-2 mb-4">
+            <div class="p-2 rounded-lg bg-amber-100 text-amber-600"><i data-lucide="wand-2" class="w-5 h-5"></i></div>
+            <div>
+              <h2 class="text-base font-bold text-slate-900">Generator Perangkat AI</h2>
+              <p class="text-xs text-slate-500">Prota, Promes, Modul, LKPD & Soal</p>
             </div>
           </div>
 
           <form id="ai-form" class="space-y-4">
             <div>
-              <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Jenis Dokumen</label>
-              <select id="ai-jenis" class="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-indigo-500 outline-none">
+              <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Jenis Administrasi</label>
+              <select id="ai-jenis" class="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-emerald-500 outline-none">
+                <option value="Modul Ajar">Modul Ajar (Kurikulum Merdeka)</option>
+                <option value="Prota & Promes">Prota & Promes (Tahunan/Semester)</option>
+                <option value="LKPD">Lembar Kerja Peserta Didik (LKPD)</option>
                 <option value="Soal Pilihan Ganda">Soal Pilihan Ganda + Kunci</option>
                 <option value="Kisi-kisi">Kisi-kisi Penulisan Soal</option>
-                <option value="Modul Ajar">Modul Ajar (Kurikulum Merdeka)</option>
                 <option value="Rubrik Penilaian">Rubrik Penilaian Siswa</option>
+                <option value="Catatan Wali Kelas">Catatan Wali Kelas / Rapor</option>
               </select>
             </div>
-
             <div>
               <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Mata Pelajaran</label>
-              <input type="text" id="ai-mapel" required placeholder="Contoh: Ilmu Pengetahuan Alam" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+              <input type="text" id="ai-mapel" required placeholder="Contoh: Ilmu Pengetahuan Alam" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
             </div>
-
             <div>
               <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Kelas / Fase</label>
-              <input type="text" id="ai-kelas" required placeholder="Contoh: Kelas 8 SMP / Fase D" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+              <input type="text" id="ai-kelas" required placeholder="Contoh: Kelas 8 SMP / Fase D" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
             </div>
-
             <div>
               <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Topik / Materi Pokok</label>
-              <input type="text" id="ai-topik" required placeholder="Contoh: Sistem Pencernaan Manusia" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+              <input type="text" id="ai-topik" required placeholder="Contoh: Sistem Pencernaan Manusia" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
             </div>
-
             <div>
-              <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Instruksi Tambahan (Opsional)</label>
-              <textarea id="ai-detail" rows="3" placeholder="Contoh: Buatkan 10 soal pilihan ganda tingkat kesulitan sedang hingga HOTS." class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"></textarea>
+              <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Detail / Jumlah JP / Catatan</label>
+              <textarea id="ai-detail" rows="3" placeholder="Contoh: Alokasi 4 JP, pendekatan pembelajaran berdiferensiasi." class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"></textarea>
             </div>
-
-            <button type="submit" id="btn-generate-ai" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 px-4 rounded-lg text-sm transition flex items-center justify-center gap-2">
+            <button type="submit" id="btn-generate-ai" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-lg text-sm transition flex items-center justify-center gap-2">
               <i data-lucide="sparkles" class="w-4 h-4"></i>
               <span>Buat Dokumen Sekarang</span>
             </button>
           </form>
         </div>
 
-        <!-- Panel Hasil Output AI -->
-        <div class="lg:col-span-8 bg-white rounded-xl shadow-sm border border-slate-200 p-5 sm:p-6 flex flex-col min-h-[500px]">
+        <div class="lg:col-span-8 bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6 flex flex-col min-h-[500px]">
           <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 mb-4">
-            <h3 class="text-base font-bold text-slate-900">Hasil Dokumen</h3>
+            <h3 class="text-base font-bold text-slate-900">Pratinjau Dokumen</h3>
             <div class="flex items-center gap-2">
-              <button onclick="copyAIResult()" id="btn-copy-ai" disabled class="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-40 text-xs font-semibold flex items-center gap-1.5 transition">
+              <button onclick="copyAIResult()" id="btn-copy-ai" disabled class="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-40 text-xs font-semibold flex items-center gap-1.5">
                 <i data-lucide="copy" class="w-3.5 h-3.5"></i>
-                <span>Salin Hasil</span>
+                <span>Salin Teks</span>
               </button>
-              <button onclick="downloadWordDoc()" id="btn-word-ai" disabled class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40 text-xs font-semibold flex items-center gap-1.5 transition">
+              <button onclick="downloadWordDoc()" id="btn-word-ai" disabled class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40 text-xs font-semibold flex items-center gap-1.5">
                 <i data-lucide="file-down" class="w-3.5 h-3.5"></i>
                 <span>Download Word (.doc)</span>
               </button>
             </div>
           </div>
-
-          <!-- Area Pratinjau Dokumen -->
           <div id="ai-output-container" class="flex-1 overflow-y-auto ai-document text-slate-700 leading-relaxed">
             <div class="h-full flex flex-col items-center justify-center text-center text-slate-400 py-16">
               <i data-lucide="file-text" class="w-12 h-12 mb-3 text-slate-300"></i>
-              <p class="text-sm font-medium text-slate-500">Belum ada dokumen yang dibuat</p>
-              <p class="text-xs max-w-sm mt-1">Pilih jenis administrasi di sebelah kiri, isi detail materi, lalu klik tombol "Buat Dokumen Sekarang".</p>
+              <p class="text-sm font-medium text-slate-500">Siap membuat perangkat ajar Anda</p>
+              <p class="text-xs max-w-sm mt-1">Pilih jenis administrasi di panel kiri lalu klik "Buat Dokumen Sekarang".</p>
             </div>
           </div>
         </div>
+      </div>
 
+      <!-- ==================== VIEW 6: PUSTAKA TEMPLATE ==================== -->
+      <div id="view-template" class="view-section hidden space-y-6">
+        <div>
+          <h2 class="text-xl font-bold text-slate-900">Pustaka Template Administrasi Guru</h2>
+          <p class="text-sm text-slate-500">Pilih format administrasi untuk langsung digunakan atau diunduh ke Excel.</p>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+            <div>
+              <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700">KBM</span>
+              <h3 class="font-bold text-slate-900 mt-3">Jurnal Mengajar Harian</h3>
+              <p class="text-xs text-slate-500 mt-1">Catatan pertemuan kelas, materi pokok, kehadiran, dan refleksi bulanan.</p>
+            </div>
+            <button onclick="switchView('jurnal')" class="mt-4 w-full py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800">Buka Modul →</button>
+          </div>
+
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+            <div>
+              <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-700">Wali Kelas</span>
+              <h3 class="font-bold text-slate-900 mt-3">Rekap Kehadiran Siswa</h3>
+              <p class="text-xs text-slate-500 mt-1">Daftar hadir harian per kelas dengan rekap Sakit, Izin, dan Alpa otomatis.</p>
+            </div>
+            <button onclick="switchView('absensi')" class="mt-4 w-full py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800">Buka Modul →</button>
+          </div>
+
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+            <div>
+              <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-700">Penilaian</span>
+              <h3 class="font-bold text-slate-900 mt-3">Leger Nilai & KKTP</h3>
+              <p class="text-xs text-slate-500 mt-1">Tabel nilai Tugas, UH, STS, SAS lengkap dengan deteksi otomatis siswa remedial.</p>
+            </div>
+            <button onclick="switchView('nilai')" class="mt-4 w-full py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800">Buka Modul →</button>
+          </div>
+
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+            <div>
+              <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700">AI Generator</span>
+              <h3 class="font-bold text-slate-900 mt-3">Prota & Promes Otomatis</h3>
+              <p class="text-xs text-slate-500 mt-1">Pemetaan alokasi waktu JP dan distribusi materi per semester berbasis AI.</p>
+            </div>
+            <button onclick="quickAI('Prota & Promes')" class="mt-4 w-full py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700">Buat dengan AI →</button>
+          </div>
+
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+            <div>
+              <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700">AI Generator</span>
+              <h3 class="font-bold text-slate-900 mt-3">Bank Soal HOTS & Kisi-kisi</h3>
+              <p class="text-xs text-slate-500 mt-1">Susun kisi-kisi tabel dan paket soal lengkap dengan kunci jawaban ke Word.</p>
+            </div>
+            <button onclick="quickAI('Soal Pilihan Ganda')" class="mt-4 w-full py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700">Buat dengan AI →</button>
+          </div>
+
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+            <div>
+              <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700">Wali Kelas</span>
+              <h3 class="font-bold text-slate-900 mt-3">Generator Catatan Rapor</h3>
+              <p class="text-xs text-slate-500 mt-1">Susun deskripsi catatan wali kelas yang memotivasi dan personal untuk rapor.</p>
+            </div>
+            <button onclick="quickAI('Catatan Wali Kelas')" class="mt-4 w-full py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700">Buat dengan AI →</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 7: PROFIL & KOP SURAT ==================== -->
+      <div id="view-profil" class="view-section hidden max-w-2xl">
+        <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
+          <h2 class="text-lg font-bold text-slate-900 mb-1">Profil Guru & Kop Surat Resmi</h2>
+          <p class="text-xs text-slate-500 mb-5">Data ini akan otomatis muncul pada bagian Kop Surat dan kolom tanda tangan saat Anda mencetak laporan PDF.</p>
+
+          <form id="profil-form" class="space-y-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Nama Sekolah / Instansi</label>
+              <input type="text" id="prof-sekolah" required placeholder="Contoh: SMP NEGERI 1 MALANG" class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Alamat Lengkap Sekolah</label>
+              <input type="text" id="prof-alamat" required placeholder="Jl. Pendidikan No. 10, Telp. (0341) 123456" class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">NIP Guru (Opsional)</label>
+                <input type="text" id="prof-nip-guru" placeholder="19850101 201001 1 001" class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Nama Kepala Sekolah</label>
+                <input type="text" id="prof-kepsek" required placeholder="Drs. H. Suharto, M.Pd." class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">NIP Kepala Sekolah</label>
+              <input type="text" id="prof-nip-kepsek" placeholder="19700512 199802 1 002" class="w-full px-3.5 py-2 rounded-lg border border-slate-300 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
+            </div>
+            <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-5 py-2.5 rounded-lg text-sm transition">
+              Simpan Pengaturan Kop Surat
+            </button>
+          </form>
+        </div>
       </div>
 
     </main>
