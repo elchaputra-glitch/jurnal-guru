@@ -2,7 +2,8 @@
 // KONFIGURASI SUPABASE (Isi dengan Project URL & Publishable Key Anda)
 // =========================================================================
 const SUPABASE_URL = "https://rvcqszgjcyvftuxuirsl.supabase.co";
-const SUPABASE_ANON_KEY = "TEMPEL_PUBLISHABLE_KEY_ANDA_DI_SINI";
+const SUPABASE_ANON_KEY = "sb_publishable_jYZ67CNJdwI_8B8txnL4FQ_y35l2qpH";
+
 
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
