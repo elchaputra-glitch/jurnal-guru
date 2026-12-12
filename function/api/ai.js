@@ -1,10 +1,9 @@
 export async function onRequestPost(context) {
   const { request, env } = context;
 
-  // Pastikan API Key tersedia di Environment Variables Cloudflare
   if (!env.GEMINI_API_KEY) {
     return new Response(
-      JSON.stringify({ error: "GEMINI_API_KEY belum dikonfigurasi di server." }),
+      JSON.stringify({ error: "GEMINI_API_KEY belum dikonfigurasi di server Cloudflare." }),
       { status: 500, headers: { "Content-Type": "application/json" } }
     );
   }
@@ -20,39 +19,46 @@ export async function onRequestPost(context) {
       );
     }
 
-    // Penyusunan Prompt Spesifik Berdasarkan Jenis Administrasi
     let instruksiKhusus = "";
     switch (jenis) {
+      case "Prota & Promes":
+        instruksiKhusus = `Buatkan Program Tahunan (Prota) dan Program Semester (Promes) Kurikulum Merdeka dalam bentuk tabel HTML rapi (kolom: No, Tujuan Pembelajaran/Materi Pokok, Alokasi Waktu JP, dan Sebaran Bulan/Minggu Efektif).`;
+        break;
+      case "Modul Ajar":
+        instruksiKhusus = `Buatkan Modul Ajar Kurikulum Merdeka lengkap: Informasi Umum, Tujuan Pembelajaran, Pemahaman Bermakna, Pertanyaan Pemantik, Langkah Kegiatan Pembelajaran (Pendahuluan, Inti, Penutup), serta Asesmen & Refleksi.`;
+        break;
+      case "LKPD":
+        instruksiKhusus = `Buatkan Lembar Kerja Peserta Didik (LKPD) siap cetak berisi: Identitas Siswa, Tujuan Pembelajaran, Petunjuk Belajar, Ringkasan Materi Singkat, Langkah Kerja/Aktivitas Kelompok, serta Pertanyaan Analisis.`;
+        break;
       case "Soal Pilihan Ganda":
-        instruksiKhusus = `Buatkan soal pilihan ganda (opsi A, B, C, D, E jika SMA/SMK atau A, B, C, D jika SD/SMP) yang HOTS, lengkap dengan Kunci Jawaban dan Pembahasan singkat di bagian paling bawah.`;
+        instruksiKhusus = `Buatkan soal pilihan ganda (opsi A, B, C, D/E) berbasis HOTS lengkap dengan Kunci Jawaban dan Pembahasan singkat di bagian bawah.`;
         break;
       case "Kisi-kisi":
         instruksiKhusus = `Buatkan Kisi-Kisi Penulisan Soal dalam format tabel HTML rapi (kolom: No, Tujuan Pembelajaran/CP, Materi, Indikator Soal, Level Kognitif, Bentuk Soal, Nomor Soal).`;
         break;
-      case "Modul Ajar":
-        instruksiKhusus = `Buatkan Modul Ajar Kurikulum Merdeka lengkap namun ringkas: Informasi Umum, Tujuan Pembelajaran, Pemahaman Bermakna, Pertanyaan Pemantik, Kegiatan Pembelajaran (Pendahuluan, Inti, Penutup), serta Asesmen.`;
-        break;
       case "Rubrik Penilaian":
-        instruksiKhusus = `Buatkan Rubrik Penilaian kinerja/produk/sikap dalam format tabel HTML yang jelas dengan kriteria penilaian dan skala skor (1 sampai 4: Perlu Bimbingan, Cukup, Baik, Sangat Baik).`;
+        instruksiKhusus = `Buatkan Rubrik Penilaian kinerja/produk/sikap dalam format tabel HTML dengan kriteria jelas dan skala skor 1-4 (Perlu Bimbingan, Cukup, Baik, Sangat Baik).`;
+        break;
+      case "Catatan Wali Kelas":
+        instruksiKhusus = `Buatkan variasi kalimat Catatan Wali Kelas / Deskripsi Rapor yang memotivasi, santun, dan personal sesuai kondisi siswa yang dijelaskan pada detail.`;
         break;
       default:
         instruksiKhusus = `Buatkan dokumen administrasi guru yang terstruktur rapi.`;
     }
 
-    const prompt = `Anda adalah Konsultan Pendidikan dan Ahli Kurikulum di Indonesia.
-Tugas Anda: Membuat dokumen "${jenis}".
+    const prompt = `Anda adalah Konsultan Pendidikan dan Ahli Kurikulum Nasional di Indonesia.
+Tugas: Membuat dokumen "${jenis}".
 - Mata Pelajaran: ${mapel}
 - Jenjang/Kelas: ${kelas || "Umum"}
 - Topik/Materi: ${topik}
-- Catatan/Jumlah/Detail Tambahan: ${detail || "Sesuaikan dengan standar Kurikulum Merdeka"}
+- Detail/Catatan Tambahan: ${detail || "Sesuaikan standar Kurikulum Merdeka"}
 
 Instruksi:
 ${instruksiKhusus}
 
 Aturan Output:
-Gunakan format HTML bersih (seperti <h3>, <p>, <ul>, <li>, <table>, <tr>, <th>, <td>, <strong>) agar langsung rapi saat dirender di web maupun saat diunduh ke Microsoft Word (.doc). JANGAN gunakan markdown block seperti \`\`\`html. Langsung berikan isi dokumennya saja.`;
+Gunakan tag HTML bersih (<h3>, <p>, <ul>, <ol>, <li>, <table>, <tr>, <th>, <td>, <strong>) agar langsung rapi saat dirender di web maupun saat diunduh ke Microsoft Word (.doc). JANGAN sertakan pembungkus markdown seperti \`\`\`html. Langsung isi dokumennya saja.`;
 
-    // Panggil Google Gemini API (gemini-3.5-flash-lite)
     const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${env.GEMINI_API_KEY}`;
 
     const geminiResponse = await fetch(geminiUrl, {
@@ -60,21 +66,16 @@ Gunakan format HTML bersih (seperti <h3>, <p>, <ul>, <li>, <table>, <tr>, <th>, 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: 4096,
-        },
+        generationConfig: { temperature: 0.7, maxOutputTokens: 4096 },
       }),
     });
 
     const data = await geminiResponse.json();
-
     if (!geminiResponse.ok) {
       throw new Error(data.error?.message || "Gagal mendapatkan respons dari Gemini API.");
     }
 
     let generatedText = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-    // Bersihkan jika model masih menyertakan backtick markdown
     generatedText = generatedText.replace(/^```html\s*/i, "").replace(/```\s*$/i, "").trim();
 
     return new Response(
