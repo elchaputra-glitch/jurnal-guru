@@ -21,17 +21,121 @@ export async function onRequestPost(context) {
       kaldikTeks,
       referensiCP,
       topik,
+      jumlahTP,
       detail,
     } = body;
 
+    // =========================================================================
+    // MODE 1: ANALISIS CP -> ATP (PRINSIP KURIKULUM NASIONAL & TAKSONOMI SOLO)
+    // =========================================================================
+    if (jenis === "ATP") {
+      if (!referensiCP || !referensiCP.trim()) {
+        return new Response(
+          JSON.stringify({ error: "Dokumen CP untuk mata pelajaran ini masih kosong. Lengkapi dulu di Submenu 1." }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      const targetJumlah = jumlahTP
+        ? `Buat tepat ${jumlahTP} Tujuan Pembelajaran (TP).`
+        : `Pecah seluruh ruang lingkup CP secara proporsional menjadi 6 sampai 12 Tujuan Pembelajaran (TP) yang menuntaskan 1 fase secara utuh (Semester Ganjil dan Genap).`;
+
+      const promptATP = `Anda adalah pakar kurikulum nasional Indonesia (Kepka BSKAP No. 046/H/KR/2025 & Panduan Pembelajaran dan Asesmen).
+Susun Alur Tujuan Pembelajaran (ATP) untuk:
+- Mata Pelajaran: ${mapel}
+- Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
+- Alokasi Waktu: ${jpPerMinggu || 2} JP per minggu
+- Tema Terapan / Fokus Konteks per Elemen (dari Guru): ${topik || "Sesuaikan konteks lingkungan & kehidupan peserta didik"}
+- Catatan Tambahan Guru: ${detail || "-"}
+
+TEKS CAPAIAN PEMBELAJARAN (CP):
+"""
+${referensiCP.slice(0, 22000)}
+"""
+
+PRINSIP & ATURAN WAJIB PENYUSUNAN ATP:
+1. ${targetJumlah}
+2. ATP bersifat SATU alur linier yang logis (dari kemampuan sederhana ke kompleks), tuntas satu fase (tidak terpotong di tengah jalan), dan tidak bercabang.
+3. Setiap TP wajib diberi "kode_tp" berurutan (TP-01, TP-02, TP-03, dst.).
+4. Penulisan "tujuan_pembelajaran" wajib merupakan tujuan unit pembelajaran (goals, bukan objectives harian) dan memuat 2 KOMPONEN UTAMA:
+   - Kompetensi (kemampuan konkret & tahap berpikir sesuai progresi Taksonomi SOLO: Unistructural -> Multistructural -> Relational -> Extended Abstract).
+   - Lingkup Materi (konsep utama CP yang dipadukan dengan konteks/tema terapan jurusan jika diberikan guru).
+5. Isi setiap kolom secara ringkas, jelas, dan operasional:
+   - "elemen": Nama Elemen / Aspek dari CP.
+   - "capaian_pembelajaran": Kutipan inti CP pada elemen tersebut yang dituju TP ini.
+   - "tujuan_pembelajaran": Rumusan lengkap TP (Kompetensi + Lingkup Materi).
+   - "topik_materi": Pokok materi & tema terapan kontekstualnya.
+   - "strategi_model": Strategi atau Model pembelajaran yang relevan (misal: Project Based Learning, Problem Based Learning, Discovery Learning, Inquiry Learning).
+   - "metode_pembelajaran": Metode pembelajaran konkret (misal: Observasi lapangan, eksperimen, diskusi kelompok, studi kasus, demonstrasi, presentasi).
+   - "alokasi_jp": Angka kelipatan ${jpPerMinggu || 2} JP.
+   - "semester": "Ganjil" untuk paruh awal fase, "Genap" untuk paruh akhir fase.
+
+FORMAT OUTPUT WAJIB:
+Kembalikan HANYA array JSON murni tanpa teks pengantar dan tanpa pembungkus \`\`\`json:
+[
+  {
+    "urutan": 1,
+    "kode_tp": "TP-01",
+    "semester": "Ganjil",
+    "elemen": "Nama Elemen / Aspek",
+    "capaian_pembelajaran": "Ringkasan bunyi CP pada elemen terkait...",
+    "level_solo": "Unistructural",
+    "tujuan_pembelajaran": "Peserta didik mampu ...",
+    "topik_materi": "Materi Pokok (Konteks/Tema Terapan)",
+    "strategi_model": "Discovery Learning",
+    "metode_pembelajaran": "Observasi, Diskusi, Studi Literatur",
+    "alokasi_jp": 4
+  }
+]`;
+
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: promptATP }] }],
+            generationConfig: { temperature: 0.35 },
+          }),
+        }
+      );
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error?.message || "Gagal menghubungi layanan Gemini AI.");
+      }
+
+      let rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
+      rawText = rawText.replace(/```json|```/gi, "").trim();
+      const firstBracket = rawText.indexOf("[");
+      const lastBracket = rawText.lastIndexOf("]");
+      if (firstBracket !== -1 && lastBracket !== -1) {
+        rawText = rawText.slice(firstBracket, lastBracket + 1);
+      }
+
+      let items = [];
+      try {
+        items = JSON.parse(rawText);
+      } catch (parseErr) {
+        throw new Error("Respons AI belum terbaca sebagai daftar TP. Silakan klik Proses ulang.");
+      }
+
+      return new Response(JSON.stringify({ items }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    // =========================================================================
+    // MODE 2: GENERATOR DOKUMEN HTML (RPE, PROTA/PROMES, RPP, LKPD, ASESMEN)
+    // =========================================================================
     let instruksiKhusus = "";
 
     if (jenis === "RPE") {
       instruksiKhusus = `
 Buatkan dokumen resmi **RINCIAN PEKAN EFEKTIF (RPE)** dengan spesifikasi:
 - Mata Pelajaran: ${mapel}
-- Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
-- Tahun Ajaran / Semester: ${tahunAjaran || "2026/2027"} / Semester ${semester || "Ganjil"}
+- Fase / Kelas: ${fase \vert{}\vert{} "-"} / ${kelas || "-"}
+- Tahun Ajaran / Semester: ${tahunAjaran \vert{}\vert{} "2026/2027"} / Semester ${semester || "Ganjil"}
 - Alokasi Waktu: ${jpPerMinggu || 2} JP per minggu
 - Jadwal Mengajar Guru: ${jadwalTeks || "Sesuai jadwal reguler"}
 - Referensi Kalender Pendidikan (Kaldik): ${kaldikTeks || "Gunakan kalender pendidikan standar Kemendikdasmen semester berjalan"}
@@ -52,7 +156,7 @@ ${referensiCP ? referensiCP.slice(0, 12000) : "Sesuaikan dengan ruang lingkup ma
       instruksiKhusus = `
 Buatkan dokumen "${jenis}" dengan rincian:
 - Mata Pelajaran: ${mapel}
-- Kelas / Fase: ${kelas || ""} ${fase || ""}
+- Kelas / Fase: ${kelas \vert{}\vert{} ""} ${fase || ""}
 - Topik / Materi Pokok: ${topik || "-"}
 - Catatan Tambahan: ${detail || "Sesuaikan dengan standar kurikulum terbaru"}
 ${referensiCP ? `\nWAJIB MENGACU PADA CP BERIKUT:\n"""\n${referensiCP.slice(0, 20000)}\n"""` : ""}`;
