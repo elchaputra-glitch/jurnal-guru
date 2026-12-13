@@ -7,6 +7,8 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
   <style>
     .ai-document table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 0.9rem; }
     .ai-document th, .ai-document td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; }
@@ -31,7 +33,7 @@
   <!-- TOAST -->
   <div id="toast" class="fixed bottom-5 right-5 z-50 hidden items-center gap-2 px-4 py-3 rounded-xl shadow-lg text-white text-sm font-medium"></div>
 
-  <!-- ================= AUTH SECTION (HALAMAN MASUK) ================= -->
+  <!-- ================= AUTH SECTION ================= -->
   <section id="auth-section" class="flex-1 flex items-center justify-center p-4 bg-gradient-to-br from-emerald-50 via-white to-slate-100">
     <div class="bg-white w-full max-w-md rounded-2xl shadow-sm border border-slate-200 p-6 sm:p-8">
       <div class="flex items-center justify-center w-12 h-12 rounded-xl bg-emerald-600 text-white mx-auto mb-4 shadow-sm">
@@ -71,7 +73,7 @@
     </div>
   </section>
 
-  <!-- ================= MAIN APP (SIDEBAR + CONTENT) ================= -->
+  <!-- ================= MAIN APP ================= -->
   <div id="app-section" class="hidden flex-1 flex min-h-screen">
 
     <!-- MOBILE HEADER -->
@@ -87,13 +89,11 @@
       </button>
     </div>
 
-    <!-- SIDEBAR BACKDROP (MOBILE) -->
     <div id="sidebar-backdrop" onclick="toggleSidebar()" class="fixed inset-0 bg-slate-900/40 z-30 hidden lg:hidden no-print"></div>
 
     <!-- SIDEBAR NAVIGASI -->
     <aside id="sidebar" class="fixed lg:sticky top-0 left-0 z-40 h-screen w-64 bg-white border-r border-slate-200 flex flex-col justify-between transform -translate-x-full lg:translate-x-0 transition-transform duration-200 no-print">
-      <div>
-        <!-- Brand Logo -->
+      <div class="overflow-y-auto">
         <div class="h-16 px-5 flex items-center gap-3 border-b border-slate-100">
           <div class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm shrink-0">
             <i data-lucide="package" class="w-5 h-5"></i>
@@ -104,7 +104,6 @@
           </div>
         </div>
 
-        <!-- Menu Links -->
         <nav class="p-3 space-y-1">
           <p class="px-3 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Menu Utama</p>
           <button onclick="switchView('beranda')" id="nav-beranda" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold bg-emerald-50 text-emerald-700">
@@ -125,6 +124,10 @@
           </button>
 
           <p class="px-3 pt-4 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Perencanaan & AI</p>
+          <button onclick="switchView('cp')" id="nav-cp" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-50">
+            <i data-lucide="file-up" class="w-4 h-4 text-emerald-600"></i>
+            <span>Dokumen CP Mapel</span>
+          </button>
           <button onclick="switchView('ai')" id="nav-ai" class="nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-50">
             <i data-lucide="sparkles" class="w-4 h-4 text-amber-500"></i>
             <span>Perangkat Ajar AI</span>
@@ -142,7 +145,6 @@
         </nav>
       </div>
 
-      <!-- User Footer -->
       <div class="p-3 border-t border-slate-100">
         <div class="bg-slate-50 rounded-xl p-3 flex items-center justify-between">
           <div class="min-w-0 pr-2">
@@ -156,18 +158,22 @@
       </div>
     </aside>
 
-    <!-- WRAPPER KONTEN + FOOTER -->
+    <!-- CONTENT + FOOTER -->
     <div class="flex-1 flex flex-col min-w-0">
       <main class="flex-1 pt-16 lg:pt-0 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
 
-        <!-- ==================== VIEW 1: BERANDA DASBOR ==================== -->
+        <!-- ==================== VIEW 1: BERANDA ==================== -->
         <div id="view-beranda" class="view-section space-y-6">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h1 class="text-2xl font-bold text-slate-900">Selamat Datang, <span id="welcome-name" class="text-emerald-700">Guru</span>!</h1>
               <p class="text-sm text-slate-500 mt-0.5">Ringkasan aktivitas mengajar di Kotak Digital Pak El.</p>
             </div>
-            <div class="flex gap-2">
+            <div class="flex flex-wrap gap-2">
+              <button onclick="switchView('cp')" class="px-4 py-2 rounded-xl border border-emerald-600 text-emerald-700 hover:bg-emerald-50 text-sm font-semibold flex items-center gap-2">
+                <i data-lucide="file-up" class="w-4 h-4"></i>
+                <span>Upload CP Mapel</span>
+              </button>
               <button onclick="switchView('jurnal')" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 shadow-sm">
                 <i data-lucide="plus" class="w-4 h-4"></i>
                 <span>Isi Jurnal Hari Ini</span>
@@ -175,7 +181,6 @@
             </div>
           </div>
 
-          <!-- Kartu Metrik Cepat -->
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
               <div class="flex items-center justify-between mb-3">
@@ -197,11 +202,11 @@
 
             <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
               <div class="flex items-center justify-between mb-3">
-                <span class="text-xs font-semibold text-slate-500 uppercase">Kehadiran Hari Ini</span>
-                <div class="p-2 rounded-lg bg-teal-50 text-teal-600"><i data-lucide="user-check" class="w-4 h-4"></i></div>
+                <span class="text-xs font-semibold text-slate-500 uppercase">Dokumen CP</span>
+                <div class="p-2 rounded-lg bg-teal-50 text-teal-600"><i data-lucide="file-check-2" class="w-4 h-4"></i></div>
               </div>
-              <p id="stat-kehadiran" class="text-2xl font-bold text-slate-900">-</p>
-              <p class="text-xs text-slate-500 mt-1">Persentase hadir hari ini</p>
+              <p id="stat-total-cp" class="text-2xl font-bold text-slate-900">0</p>
+              <button onclick="switchView('cp')" class="text-xs text-emerald-600 font-semibold hover:underline mt-1">Kelola CP Mapel →</button>
             </div>
 
             <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
@@ -214,7 +219,6 @@
             </div>
           </div>
 
-          <!-- Pintasan Dokumen Siap Cetak & Aktivitas Terbaru -->
           <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
               <div class="flex items-center justify-between mb-4">
@@ -231,7 +235,7 @@
               <button onclick="quickAI('Prota & Promes')" class="w-full p-3 rounded-xl border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/50 text-left transition flex items-center justify-between">
                 <div>
                   <p class="text-sm font-semibold text-slate-800">Buat Prota & Promes</p>
-                  <p class="text-xs text-slate-500">Susun program tahunan/semester</p>
+                  <p class="text-xs text-slate-500">Sesuai dokumen CP mapel Anda</p>
                 </div>
                 <i data-lucide="chevron-right" class="w-4 h-4 text-slate-400"></i>
               </button>
@@ -443,7 +447,7 @@
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <select id="nilai-filter-kelas" onchange="renderNilaiTable()" class="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white">
-                  <option value="">Pilih Kelas...</option>
+                  <option value="">Semua Kelas</option>
                 </select>
                 <input type="text" id="nilai-mapel" value="Mata Pelajaran Umum" onchange="fetchNilai()" placeholder="Nama Mata Pelajaran" class="px-3 py-2 rounded-lg border border-slate-300 text-sm" />
                 <button onclick="exportNilaiCSV()" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-1.5">
@@ -474,7 +478,66 @@
           </div>
         </div>
 
-        <!-- ==================== VIEW 5: PERANGKAT AJAR AI ==================== -->
+        <!-- ==================== VIEW 5: DOKUMEN CP MAPEL ==================== -->
+        <div id="view-cp" class="view-section hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div class="lg:col-span-5 bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6 h-fit">
+            <div class="flex items-center gap-2 mb-4">
+              <div class="p-2 rounded-lg bg-emerald-100 text-emerald-700"><i data-lucide="file-up" class="w-5 h-5"></i></div>
+              <div>
+                <h2 class="text-base font-bold text-slate-900">Upload Dokumen CP Mapel</h2>
+                <p class="text-xs text-slate-500">Unggah file CP khusus mapel yang Bapak/Ibu ampu</p>
+              </div>
+            </div>
+
+            <form id="cp-form" class="space-y-4">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Mata Pelajaran yang Diampu</label>
+                <input type="text" id="cp-mapel" required placeholder="Contoh: IPA / Bahasa Indonesia / Matematika" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Fase / Jenjang</label>
+                <select id="cp-fase" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-emerald-500 outline-none">
+                  <option value="Fase Fondasi (PAUD)">Fase Fondasi (PAUD)</option>
+                  <option value="Fase A (Kelas 1-2 SD)">Fase A (Kelas 1–2 SD)</option>
+                  <option value="Fase B (Kelas 3-4 SD)">Fase B (Kelas 3–4 SD)</option>
+                  <option value="Fase C (Kelas 5-6 SD)">Fase C (Kelas 5–6 SD)</option>
+                  <option value="Fase D (Kelas 7-9 SMP)" selected>Fase D (Kelas 7–9 SMP)</option>
+                  <option value="Fase E (Kelas 10 SMA/SMK)">Fase E (Kelas 10 SMA/SMK)</option>
+                  <option value="Fase F (Kelas 11-12 SMA/SMK)">Fase F (Kelas 11–12 SMA/SMK)</option>
+                </select>
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Pilih File Dokumen CP (.pdf / .docx / .txt)</label>
+                <input type="file" id="cp-file-input" accept=".pdf,.docx,.txt" onchange="handleCPFileUpload(event)" class="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 border border-slate-300 rounded-lg p-1.5" />
+                <p id="cp-file-status" class="text-[11px] text-slate-500 mt-1">Bisa unggah potongan PDF/Word CP mapel saja, atau tempel teksnya langsung di bawah.</p>
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Isi Teks Capaian Pembelajaran (CP)</label>
+                <textarea id="cp-isi" rows="7" required placeholder="Teks CP dari file yang diunggah akan muncul otomatis di sini (atau bisa copy-paste langsung)..." class="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs leading-relaxed focus:ring-2 focus:ring-emerald-500 outline-none"></textarea>
+              </div>
+
+              <button type="submit" id="btn-save-cp" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-lg text-sm transition flex items-center justify-center gap-2">
+                <i data-lucide="save" class="w-4 h-4"></i>
+                <span>Simpan Dokumen CP</span>
+              </button>
+            </form>
+          </div>
+
+          <div class="lg:col-span-7 bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6">
+            <div class="mb-4">
+              <h3 class="text-base font-bold text-slate-900">Daftar CP Mapel Tersimpan</h3>
+              <p class="text-xs text-slate-500">Dokumen CP ini otomatis muncul sebagai pilihan referensi saat Bapak/Ibu membuat Perangkat Ajar AI.</p>
+            </div>
+            <div id="cp-list-container" class="space-y-3">
+              <p class="text-sm text-slate-400 py-8 text-center">Belum ada dokumen CP yang diunggah.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- ==================== VIEW 6: PERANGKAT AJAR AI ==================== -->
         <div id="view-ai" class="view-section hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div class="lg:col-span-4 bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6 h-fit">
             <div class="flex items-center gap-2 mb-4">
@@ -485,11 +548,17 @@
               </div>
             </div>
 
-            <form id="ai-form" class="space-y-4">
+            <form id="ai-form" class="space-y-3.5">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Referensi Dokumen CP Mapel</label>
+                <select id="ai-cp-select" onchange="onSelectCPForAI()" class="w-full px-3 py-2 rounded-lg border border-emerald-300 bg-emerald-50/40 text-sm focus:ring-2 focus:ring-emerald-500 outline-none">
+                  <option value="">-- Tanpa Dokumen CP (Umum) --</option>
+                </select>
+              </div>
               <div>
                 <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Jenis Administrasi</label>
                 <select id="ai-jenis" class="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-emerald-500 outline-none">
-                  <option value="Modul Ajar">Modul Ajar (Kurikulum Merdeka)</option>
+                  <option value="Modul Ajar">Modul Ajar (Pembelajaran Mendalam)</option>
                   <option value="Prota & Promes">Prota & Promes (Tahunan/Semester)</option>
                   <option value="LKPD">Lembar Kerja Peserta Didik (LKPD)</option>
                   <option value="Soal Pilihan Ganda">Soal Pilihan Ganda + Kunci</option>
@@ -512,7 +581,7 @@
               </div>
               <div>
                 <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Detail / Jumlah JP / Catatan</label>
-                <textarea id="ai-detail" rows="3" placeholder="Contoh: Alokasi 4 JP, pendekatan pembelajaran berdiferensiasi." class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"></textarea>
+                <textarea id="ai-detail" rows="2" placeholder="Contoh: Alokasi 4 JP, pendekatan pembelajaran mendalam." class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"></textarea>
               </div>
               <button type="submit" id="btn-generate-ai" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 px-4 rounded-lg text-sm transition flex items-center justify-center gap-2">
                 <i data-lucide="sparkles" class="w-4 h-4"></i>
@@ -539,13 +608,13 @@
               <div class="h-full flex flex-col items-center justify-center text-center text-slate-400 py-16">
                 <i data-lucide="file-text" class="w-12 h-12 mb-3 text-slate-300"></i>
                 <p class="text-sm font-medium text-slate-500">Siap membuat perangkat ajar Anda</p>
-                <p class="text-xs max-w-sm mt-1">Pilih jenis administrasi di panel kiri lalu klik "Buat Dokumen Sekarang".</p>
+                <p class="text-xs max-w-sm mt-1">Pilih dokumen CP mapel (jika sudah diunggah) di panel kiri lalu klik "Buat Dokumen Sekarang".</p>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- ==================== VIEW 6: PUSTAKA TEMPLATE ==================== -->
+        <!-- ==================== VIEW 7: PUSTAKA TEMPLATE ==================== -->
         <div id="view-template" class="view-section hidden space-y-6">
           <div>
             <h2 class="text-xl font-bold text-slate-900">Pustaka Template Administrasi Guru</h2>
@@ -553,6 +622,15 @@
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+              <div>
+                <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700">Kurikulum</span>
+                <h3 class="font-bold text-slate-900 mt-3">Upload Dokumen CP Mapel</h3>
+                <p class="text-xs text-slate-500 mt-1">Unggah file CP khusus mata pelajaran Anda sebagai rujukan otomatis generator AI.</p>
+              </div>
+              <button onclick="switchView('cp')" class="mt-4 w-full py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700">Upload CP →</button>
+            </div>
+
             <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
               <div>
                 <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700">KBM</span>
@@ -597,19 +675,10 @@
               </div>
               <button onclick="quickAI('Soal Pilihan Ganda')" class="mt-4 w-full py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700">Buat dengan AI →</button>
             </div>
-
-            <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
-              <div>
-                <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700">Wali Kelas</span>
-                <h3 class="font-bold text-slate-900 mt-3">Generator Catatan Rapor</h3>
-                <p class="text-xs text-slate-500 mt-1">Susun deskripsi catatan wali kelas yang memotivasi dan personal untuk rapor.</p>
-              </div>
-              <button onclick="quickAI('Catatan Wali Kelas')" class="mt-4 w-full py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700">Buat dengan AI →</button>
-            </div>
           </div>
         </div>
 
-        <!-- ==================== VIEW 7: PROFIL & KOP SURAT ==================== -->
+        <!-- ==================== VIEW 8: PROFIL & KOP SURAT ==================== -->
         <div id="view-profil" class="view-section hidden max-w-2xl">
           <div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
             <h2 class="text-lg font-bold text-slate-900 mb-1">Profil Guru & Kop Surat Resmi</h2>
