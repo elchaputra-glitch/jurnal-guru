@@ -1,91 +1,57 @@
 export async function onRequestPost(context) {
-  const { request, env } = context;
-
-  if (!env.GEMINI_API_KEY) {
-    return new Response(
-      JSON.stringify({ error: "GEMINI_API_KEY belum dikonfigurasi di server Cloudflare." }),
-      { status: 500, headers: { "Content-Type": "application/json" } }
-    );
-  }
-
   try {
-    const body = await request.json();
-    const { jenis, mapel, kelas, topik, detail } = body;
-
-    if (!jenis || !mapel || !topik) {
+    const apiKey = context.env.GEMINI_API_KEY;
+    if (!apiKey) {
       return new Response(
-        JSON.stringify({ error: "Jenis dokumen, mata pelajaran, dan topik wajib diisi." }),
-        { status: 400, headers: { "Content-Type": "application/json" } }
+        JSON.stringify({ error: "GEMINI_API_KEY belum dipasang di pengaturan Cloudflare Pages." }),
+        { status: 500, headers: { "Content-Type": "application/json" } }
       );
     }
 
-    let instruksiKhusus = "";
-    switch (jenis) {
-      case "Prota & Promes":
-        instruksiKhusus = `Buatkan Program Tahunan (Prota) dan Program Semester (Promes) Kurikulum Merdeka dalam bentuk tabel HTML rapi (kolom: No, Tujuan Pembelajaran/Materi Pokok, Alokasi Waktu JP, dan Sebaran Bulan/Minggu Efektif).`;
-        break;
-      case "Modul Ajar":
-        instruksiKhusus = `Buatkan Modul Ajar Kurikulum Merdeka lengkap: Informasi Umum, Tujuan Pembelajaran, Pemahaman Bermakna, Pertanyaan Pemantik, Langkah Kegiatan Pembelajaran (Pendahuluan, Inti, Penutup), serta Asesmen & Refleksi.`;
-        break;
-      case "LKPD":
-        instruksiKhusus = `Buatkan Lembar Kerja Peserta Didik (LKPD) siap cetak berisi: Identitas Siswa, Tujuan Pembelajaran, Petunjuk Belajar, Ringkasan Materi Singkat, Langkah Kerja/Aktivitas Kelompok, serta Pertanyaan Analisis.`;
-        break;
-      case "Soal Pilihan Ganda":
-        instruksiKhusus = `Buatkan soal pilihan ganda (opsi A, B, C, D/E) berbasis HOTS lengkap dengan Kunci Jawaban dan Pembahasan singkat di bagian bawah.`;
-        break;
-      case "Kisi-kisi":
-        instruksiKhusus = `Buatkan Kisi-Kisi Penulisan Soal dalam format tabel HTML rapi (kolom: No, Tujuan Pembelajaran/CP, Materi, Indikator Soal, Level Kognitif, Bentuk Soal, Nomor Soal).`;
-        break;
-      case "Rubrik Penilaian":
-        instruksiKhusus = `Buatkan Rubrik Penilaian kinerja/produk/sikap dalam format tabel HTML dengan kriteria jelas dan skala skor 1-4 (Perlu Bimbingan, Cukup, Baik, Sangat Baik).`;
-        break;
-      case "Catatan Wali Kelas":
-        instruksiKhusus = `Buatkan variasi kalimat Catatan Wali Kelas / Deskripsi Rapor yang memotivasi, santun, dan personal sesuai kondisi siswa yang dijelaskan pada detail.`;
-        break;
-      default:
-        instruksiKhusus = `Buatkan dokumen administrasi guru yang terstruktur rapi.`;
-    }
+    const { jenis, mapel, kelas, topik, detail, referensiCP } = await context.request.json();
 
-    const prompt = `Anda adalah Konsultan Pendidikan dan Ahli Kurikulum Nasional di Indonesia.
-Tugas: Membuat dokumen "${jenis}".
+    const bagianCP = referensiCP
+      ? `\n\nWAJIB MENGACU PADA DOKUMEN CAPAIAN PEMBELAJARAN (CP) BERIKUT:\n"""\n${referensiCP.slice(0, 25000)}\n"""\nPastikan Tujuan Pembelajaran (TP), materi, dan asesmen selaras dengan rumusan CP di atas.`
+      : "";
+
+    const prompt = `Anda adalah asisten administrasi dan kurikulum guru profesional di Indonesia (Kurikulum Merdeka / Pembelajaran Mendalam).
+Buatkan dokumen "${jenis}" dengan rincian:
 - Mata Pelajaran: ${mapel}
-- Jenjang/Kelas: ${kelas || "Umum"}
-- Topik/Materi: ${topik}
-- Detail/Catatan Tambahan: ${detail || "Sesuaikan standar Kurikulum Merdeka"}
+- Kelas / Fase: ${kelas}
+- Topik / Materi Pokok: ${topik}
+- Catatan Tambahan: ${detail || "Sesuaikan dengan standar kurikulum terbaru"}${bagianCP}
 
-Instruksi:
-${instruksiKhusus}
+ATURAN FORMAT OUTPUT:
+1. Tulis langsung isi dokumen dalam format HTML bersih menggunakan tag <h3>, <p>, <ul>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>.
+2. JANGAN gunakan tanda markdown seperti \`\`\`html atau ** atau #.
+3. Buat struktur yang lengkap, sistematis, formal, dan siap dicetak ke Microsoft Word.`;
 
-Aturan Output:
-Gunakan tag HTML bersih (<h3>, <p>, <ul>, <ol>, <li>, <table>, <tr>, <th>, <td>, <strong>) agar langsung rapi saat dirender di web maupun saat diunduh ke Microsoft Word (.doc). JANGAN sertakan pembungkus markdown seperti \`\`\`html. Langsung isi dokumennya saja.`;
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+        }),
+      }
+    );
 
-    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${env.GEMINI_API_KEY}`;
-
-    const geminiResponse = await fetch(geminiUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.7, maxOutputTokens: 4096 },
-      }),
-    });
-
-    const data = await geminiResponse.json();
-    if (!geminiResponse.ok) {
-      throw new Error(data.error?.message || "Gagal mendapatkan respons dari Gemini API.");
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.error?.message || "Gagal menghubungi layanan Gemini AI.");
     }
 
-    let generatedText = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-    generatedText = generatedText.replace(/^```html\s*/i, "").replace(/```\s*$/i, "").trim();
+    let htmlResult = data.candidates?.[0]?.content?.parts?.[0]?.text || "<p>Tidak ada hasil.</p>";
+    htmlResult = htmlResult.replace(/```html|```/gi, "").trim();
 
-    return new Response(
-      JSON.stringify({ result: generatedText }),
-      { status: 200, headers: { "Content-Type": "application/json" } }
-    );
+    return new Response(JSON.stringify({ result: htmlResult }), {
+      headers: { "Content-Type": "application/json" },
+    });
   } catch (err) {
-    return new Response(
-      JSON.stringify({ error: err.message || "Terjadi kesalahan pada server AI." }),
-      { status: 500, headers: { "Content-Type": "application/json" } }
-    );
+    return new Response(JSON.stringify({ error: err.message }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
   }
 }
