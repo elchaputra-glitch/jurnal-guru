@@ -3,119 +3,91 @@
 // =========================================================================
 const SUPABASE_URL = "https://rvcqszgjcyvftuxuirsl.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJ2Y3FzemdqY3l2ZnR1eHVpcnNsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY0NjUyMzksImV4cCI6MjExMjA0MTIzOX0.7z7VrwMd0VvBGtVG-UA4zC4yN0i7f0_4nzrC-jMRiPk";
-
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-// Konfigurasi Worker PDF.js
+let currentUser = null;
+let authMode = "login";
+let profilData = null;
+let mapelList = [];
+let kaldikList = [];
+let jadwalList = [];
+let atpList = [];
+let jurnalData = [];
+let siswaData = [];
+let absensiMap = {};
+let nilaiMap = {};
+
 if (window.pdfjsLib) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 }
 
-// State Global
-let authMode = "login";
-let currentUser = null;
-let mapelData = [];
-let kaldikData = [];
-let jadwalData = [];
-let rpeData = [];
-let jurnalData = [];
-let profilData = null;
-let uploadedFileCPName = "";
-let uploadedKopBase64 = "";
-let currentRPETitle = "RPE";
-
-// =========================================================================
-// INISIALISASI & AUTENTIKASI
-// =========================================================================
-document.addEventListener("DOMContentLoaded", async () => {
-  lucide.createIcons();
-  const today = new Date().toISOString().split("T")[0];
-  const tglJurnal = document.getElementById("jurnal-tanggal");
-  if (tglJurnal) tglJurnal.value = today;
-
-  const { data: { session } } = await supabaseClient.auth.getSession();
-  handleAuthStateChange(session);
-
-  supabaseClient.auth.onAuthStateChange((_event, session) => {
-    handleAuthStateChange(session);
-  });
-});
-
-function showToast(message, type = "success") {
-  const toast = document.getElementById("toast");
-  toast.textContent = message;
-  toast.className = `fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-3 rounded-xl shadow-lg text-white text-sm font-medium ${
-    type === "error" ? "bg-red-600" : "bg-emerald-600"
-  }`;
-  toast.classList.remove("hidden");
-  setTimeout(() => toast.classList.add("hidden"), 3500);
+function showToast(msg, type = "success") {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.className = `fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl shadow-lg text-white text-xs font-semibold ${type === "error" ? "bg-red-600" : "bg-emerald-700"}`;
+  el.classList.remove("hidden");
+  setTimeout(() => el.classList.add("hidden"), 3200);
 }
 
+function escapeHTML(str) {
+  if (!str) return "";
+  return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+// =========================================================================
+// AUTH & NAVIGASI
+// =========================================================================
 function switchAuthMode(mode) {
   authMode = mode;
-  const namaField = document.getElementById("nama-field");
-  const submitBtn = document.getElementById("auth-submit-btn").querySelector("span");
-  if (mode === "register") {
-    namaField.classList.remove("hidden");
-    submitBtn.textContent = "Daftar & Masuk";
-  } else {
-    namaField.classList.add("hidden");
-    submitBtn.textContent = "Masuk ke Dasbor";
-  }
+  document.getElementById("nama-field").classList.toggle("hidden", mode === "login");
+  document.getElementById("auth-submit-btn").textContent = mode === "login" ? "Masuk ke Dasbor" : "Daftar Akun Baru";
+  document.getElementById("tab-login").className = mode === "login"
+    ? "py-2 text-xs font-semibold rounded-lg bg-white text-emerald-700 shadow-sm"
+    : "py-2 text-xs font-semibold rounded-lg text-slate-600";
+  document.getElementById("tab-register").className = mode === "register"
+    ? "py-2 text-xs font-semibold rounded-lg bg-white text-emerald-700 shadow-sm"
+    : "py-2 text-xs font-semibold rounded-lg text-slate-600";
 }
 
 document.getElementById("auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const email = document.getElementById("auth-email").value.trim();
   const password = document.getElementById("auth-password").value;
-  const nama = document.getElementById("auth-nama").value.trim();
-
   if (authMode === "register") {
-    const { error } = await supabaseClient.auth.signUp({
-      email,
-      password,
-      options: { data: { full_name: nama || email.split("@")[0] } },
-    });
+    const fullName = document.getElementById("auth-nama").value.trim();
+    const { error } = await supabaseClient.auth.signUp({ email, password, options: { data: { full_name: fullName } } });
     if (error) return showToast(error.message, "error");
-    showToast("Pendaftaran berhasil!");
+    showToast("Pendaftaran berhasil! Silakan masuk.");
+    switchAuthMode("login");
   } else {
     const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
-    if (error) return showToast("Login gagal: " + error.message, "error");
-    showToast("Selamat datang kembali!");
+    if (error) return showToast(error.message, "error");
   }
 });
 
-async function handleAuthStateChange(session) {
-  const authSection = document.getElementById("auth-section");
-  const appSection = document.getElementById("app-section");
-
-  if (session && session.user) {
+supabaseClient.auth.onAuthStateChange(async (_event, session) => {
+  if (session?.user) {
     currentUser = session.user;
-    authSection.classList.add("hidden");
-    appSection.classList.remove("hidden");
-
-    const namaGuru = currentUser.user_metadata?.full_name || currentUser.email;
-    document.getElementById("user-display-name").textContent = namaGuru;
-    document.getElementById("welcome-name").textContent = namaGuru.split(",")[0];
-
-    await Promise.all([
-      fetchProfil(),
-      fetchMapel(),
-      fetchKaldik(),
-      fetchJadwal(),
-      fetchRPEArsip(),
-      fetchJurnal(),
-    ]);
+    document.getElementById("auth-section").classList.add("hidden");
+    document.getElementById("app-section").classList.remove("hidden");
+    const nama = currentUser.user_metadata?.full_name || currentUser.email;
+    document.getElementById("user-display-name").textContent = nama;
+    const today = new Date().toISOString().split("T")[0];
+    document.getElementById("jurnal-tanggal").value = today;
+    document.getElementById("absensi-tanggal").value = today;
+    await Promise.all([fetchProfil(), fetchMapel(), fetchKaldik(), fetchJadwal(), fetchJurnal(), fetchSiswa()]);
+    await Promise.all([fetchAbsensi(), fetchNilai()]);
+    lucide.createIcons();
   } else {
     currentUser = null;
-    authSection.classList.remove("hidden");
-    appSection.classList.add("hidden");
+    document.getElementById("auth-section").classList.remove("hidden");
+    document.getElementById("app-section").classList.add("hidden");
+    lucide.createIcons();
   }
-}
+});
 
 async function handleLogout() {
   await supabaseClient.auth.signOut();
-  showToast("Anda telah keluar.");
 }
 
 function toggleSidebar() {
@@ -125,20 +97,12 @@ function toggleSidebar() {
 
 function switchView(viewName) {
   document.querySelectorAll(".view-section").forEach((el) => el.classList.add("hidden"));
-  const target = document.getElementById(`view-${viewName}`);
-  if (target) target.classList.remove("hidden");
-
+  document.getElementById(`view-${viewName}`)?.classList.remove("hidden");
   document.querySelectorAll(".nav-item").forEach((btn) => {
-    btn.classList.remove("bg-emerald-50", "text-emerald-700", "font-semibold");
-    btn.classList.add("text-slate-600", "font-medium");
+    btn.className = "nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50";
   });
-
-  const activeNav = document.getElementById(`nav-${viewName}`);
-  if (activeNav) {
-    activeNav.classList.remove("text-slate-600", "font-medium");
-    activeNav.classList.add("bg-emerald-50", "text-emerald-700", "font-semibold");
-  }
-
+  const active = document.getElementById(`nav-${viewName}`);
+  if (active) active.className = "nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700";
   if (window.innerWidth < 1024) {
     document.getElementById("sidebar").classList.add("-translate-x-full");
     document.getElementById("sidebar-backdrop").classList.add("hidden");
@@ -147,639 +111,44 @@ function switchView(viewName) {
 }
 
 // =========================================================================
-// HELPER PEMBACA FILE PDF / DOCX / TXT DI BROWSER
+// PROFIL & KOP SURAT GAMBAR
 // =========================================================================
-async function bacaTeksDariFile(file) {
-  const ext = file.name.split(".").pop().toLowerCase();
-  let extractedText = "";
-
-  if (ext === "txt") {
-    extractedText = await file.text();
-  } else if (ext === "docx") {
-    const arrayBuffer = await file.arrayBuffer();
-    const result = await mammoth.extractRawText({ arrayBuffer });
-    extractedText = result.value;
-  } else if (ext === "pdf") {
-    const arrayBuffer = await file.arrayBuffer();
-    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-    const maxPages = Math.min(pdf.numPages, 35);
-    for (let i = 1; i <= maxPages; i++) {
-      const page = await pdf.getPage(i);
-      const content = await page.getTextContent();
-      extractedText += content.items.map((item) => item.str).join(" ") + "\n\n";
-    }
-  } else {
-    throw new Error("Format file tidak didukung. Gunakan .pdf, .docx, atau .txt.");
-  }
-
-  extractedText = extractedText.trim();
-  if (!extractedText) throw new Error("Tidak ada teks terbaca (pastikan PDF bukan hasil scan gambar).");
-  return extractedText;
-}
-
-// =========================================================================
-// SUBMENU 1: MATA PELAJARAN & DOKUMEN CP (TAMBAH, EDIT, HAPUS)
-// =========================================================================
-function toggleFormMapel(show) {
-  const panel = document.getElementById("panel-form-mapel");
-  if (show) {
-    panel.classList.remove("hidden");
-    panel.scrollIntoView({ behavior: "smooth", block: "start" });
-  } else {
-    panel.classList.add("hidden");
-    document.getElementById("mapel-form").reset();
-    document.getElementById("mapel-id").value = "";
-    document.getElementById("status-ekstrak-cp").textContent = "";
-    uploadedFileCPName = "";
-  }
-}
-
-function bukaFormTambahMapel() {
-  document.getElementById("mapel-form").reset();
-  document.getElementById("mapel-id").value = "";
-  document.getElementById("form-mapel-title").textContent = "Tambah Identitas Mata Pelajaran & Upload Dokumen CP";
-  document.getElementById("btn-simpan-mapel-text").textContent = "Simpan Mapel & CP";
-  document.getElementById("status-ekstrak-cp").textContent = "";
-  uploadedFileCPName = "";
-  toggleFormMapel(true);
-}
-
-function editMapel(id) {
-  const m = mapelData.find((item) => item.id === id);
-  if (!m) return;
-
-  document.getElementById("mapel-id").value = m.id;
-  document.getElementById("mapel-nama").value = m.nama_mapel;
-  document.getElementById("mapel-fase").value = m.fase;
-  document.getElementById("mapel-kelas").value = m.kelas;
-  document.getElementById("mapel-jp").value = m.jp_per_minggu || 2;
-  document.getElementById("mapel-isi-cp").value = m.isi_cp || "";
-  uploadedFileCPName = m.nama_file_cp || "Input Teks Manual";
-
-  document.getElementById("form-mapel-title").textContent = `Edit Mata Pelajaran: ${m.nama_mapel}`;
-  document.getElementById("btn-simpan-mapel-text").textContent = "Perbarui Mapel & CP";
-  document.getElementById("status-ekstrak-cp").textContent = `Sumber CP saat ini: ${uploadedFileCPName}`;
-  toggleFormMapel(true);
-}
-
-async function ekstrakFileCP(event) {
-  const file = event.target.files[0];
-  if (!file) return;
-  uploadedFileCPName = file.name;
-  const statusEl = document.getElementById("status-ekstrak-cp");
-  const textarea = document.getElementById("mapel-isi-cp");
-  statusEl.textContent = `⏳ Membaca dokumen "${file.name}"...`;
-
-  try {
-    const extractedText = await bacaTeksDariFile(file);
-    textarea.value = extractedText;
-    statusEl.textContent = `✅ Berhasil membaca "${file.name}" (${extractedText.length.toLocaleString("id-ID")} karakter).`;
-  } catch (err) {
-    statusEl.textContent = `❌ ${err.message}`;
-    showToast(err.message, "error");
-  }
-}
-
-document.getElementById("mapel-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const btn = document.getElementById("btn-simpan-mapel");
-  btn.disabled = true;
-
-  const editId = document.getElementById("mapel-id").value;
-  const payload = {
-    user_id: currentUser.id,
-    nama_mapel: document.getElementById("mapel-nama").value.trim(),
-    fase: document.getElementById("mapel-fase").value,
-    kelas: document.getElementById("mapel-kelas").value.trim(),
-    jp_per_minggu: parseInt(document.getElementById("mapel-jp").value, 10) || 2,
-    nama_file_cp: uploadedFileCPName || "Input Teks Manual",
-    isi_cp: document.getElementById("mapel-isi-cp").value.trim(),
-  };
-
-  const { error } = editId
-    ? await supabaseClient.from("mata_pelajaran").update(payload).eq("id", editId)
-    : await supabaseClient.from("mata_pelajaran").insert([payload]);
-
-  btn.disabled = false;
-  if (error) return showToast("Gagal menyimpan mapel: " + error.message, "error");
-
-  showToast(editId ? `Mapel "${payload.nama_mapel}" berhasil diperbarui!` : `Mapel "${payload.nama_mapel}" berhasil disimpan!`);
-  toggleFormMapel(false);
-  await fetchMapel();
-});
-
-async function fetchMapel() {
-  const { data, error } = await supabaseClient
-    .from("mata_pelajaran")
-    .select("*")
-    .order("created_at", { ascending: false });
-
-  if (error) return showToast(error.message, "error");
-  mapelData = data || [];
-  document.getElementById("stat-total-mapel").textContent = mapelData.length;
-
-  renderMapelCards();
-  isiSemuaDropdownMapel();
-}
-
-function renderMapelCards() {
-  const container = document.getElementById("mapel-cards-container");
-  if (!mapelData.length) {
-    container.innerHTML = `
-      <div class="col-span-full bg-white p-10 rounded-2xl border border-dashed border-slate-300 text-center">
-        <i data-lucide="book-open" class="w-10 h-10 text-slate-300 mx-auto mb-2"></i>
-        <p class="text-sm font-semibold text-slate-700">Belum ada Mata Pelajaran yang ditambahkan</p>
-        <p class="text-xs text-slate-500 mt-1 mb-4">Klik tombol <strong>+ Tambah Mapel</strong> di pojok kanan atas untuk memasukkan identitas mapel dan dokumen CP.</p>
-        <button onclick="bukaFormTambahMapel()" class="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700">+ Tambah Mapel Pertama</button>
-      </div>`;
-    lucide.createIcons();
-    return;
-  }
-
-  container.innerHTML = mapelData.map((m) => `
-    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:border-emerald-400 transition flex flex-col justify-between space-y-4">
-      <div>
-        <div class="flex items-start justify-between gap-2">
-          <div>
-            <span class="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-              ${escapeHTML(m.fase)} &bull; Kelas ${escapeHTML(m.kelas)}
-            </span>
-            <h3 class="text-base font-bold text-slate-900 mt-2">${escapeHTML(m.nama_mapel)}</h3>
-          </div>
-          <div class="flex items-center gap-1 shrink-0">
-            <button onclick="editMapel('${m.id}')" title="Edit Mapel & CP" class="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 transition">
-              <i data-lucide="pencil" class="w-4 h-4"></i>
-            </button>
-            <button onclick="hapusMapel('${m.id}')" title="Hapus Mapel" class="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition">
-              <i data-lucide="trash-2" class="w-4 h-4"></i>
-            </button>
-          </div>
-        </div>
-
-        <div class="mt-2 flex flex-wrap gap-3 text-xs text-slate-500">
-          <span class="flex items-center gap-1"><i data-lucide="clock" class="w-3.5 h-3.5 text-emerald-600"></i> ${m.jp_per_minggu} JP/Minggu</span>
-          <span class="flex items-center gap-1"><i data-lucide="file-check" class="w-3.5 h-3.5 text-blue-600"></i> ${escapeHTML(m.nama_file_cp || "Dokumen CP")}</span>
-        </div>
-
-        <div class="mt-3 p-3 rounded-xl bg-slate-50 border border-slate-100">
-          <p class="text-[11px] font-semibold text-slate-500 uppercase mb-1">Cuplikan Capaian Pembelajaran (CP):</p>
-          <p class="text-xs text-slate-700 line-clamp-3 leading-relaxed">${escapeHTML(m.isi_cp)}</p>
-        </div>
-      </div>
-
-      <div class="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-        <button onclick="lihatDetailCP('${m.id}')" class="text-xs font-semibold text-emerald-700 hover:underline flex items-center gap-1">
-          <i data-lucide="eye" class="w-3.5 h-3.5"></i>
-          <span>Lihat Teks CP Lengkap</span>
-        </button>
-        <span class="text-[11px] text-slate-400">${m.isi_cp.length.toLocaleString("id-ID")} karakter</span>
-      </div>
-    </div>
-  `).join("");
-  lucide.createIcons();
-}
-
-function lihatDetailCP(id) {
-  const m = mapelData.find((item) => item.id === id);
-  if (!m) return;
-  document.getElementById("modal-cp-title").textContent = `Capaian Pembelajaran — ${m.nama_mapel}`;
-  document.getElementById("modal-cp-meta").textContent = `${m.fase} | Kelas ${m.kelas} | Sumber: ${m.nama_file_cp}`;
-  document.getElementById("modal-cp-body").textContent = m.isi_cp;
-  const modal = document.getElementById("modal-detail-cp");
-  modal.classList.remove("hidden");
-  modal.classList.add("flex");
-}
-
-function tutupModalCP() {
-  const modal = document.getElementById("modal-detail-cp");
-  modal.classList.add("hidden");
-  modal.classList.remove("flex");
-}
-
-async function hapusMapel(id) {
-  if (!confirm("Hapus mata pelajaran beserta dokumen CP-nya?")) return;
-  const { error } = await supabaseClient.from("mata_pelajaran").delete().eq("id", id);
-  if (error) return showToast(error.message, "error");
-  showToast("Mata pelajaran dihapus.");
-  fetchMapel();
-}
-
-function isiSemuaDropdownMapel() {
-  const opts = mapelData
-    .map((m) => `<option value="${m.id}">${escapeHTML(m.nama_mapel)} (${escapeHTML(m.fase)} — ${escapeHTML(m.kelas)})</option>`)
-    .join("");
-
-  const jadwalMapel = document.getElementById("jadwal-mapel-id");
-  if (jadwalMapel) jadwalMapel.innerHTML = `<option value="">-- Pilih Mata Pelajaran --</option>` + opts;
-
-  const rpeMapel = document.getElementById("rpe-mapel-id");
-  if (rpeMapel) rpeMapel.innerHTML = `<option value="">-- Pilih Mapel dari Submenu 1 --</option>` + opts;
-
-  const jurnalMapel = document.getElementById("jurnal-mapel");
-  if (jurnalMapel) {
-    jurnalMapel.innerHTML = `<option value="">-- Pilih Mapel --</option>` +
-      mapelData.map((m) => `<option value="${escapeHTML(m.nama_mapel)}">${escapeHTML(m.nama_mapel)} (${escapeHTML(m.kelas)})</option>`).join("");
-  }
-}
-
-// =========================================================================
-// SUBMENU 2A: DOKUMEN KALDIK (GOOGLE DRIVE LINK & EKSTRAK TEKS)
-// =========================================================================
-async function ekstrakFileKaldik(event) {
-  const file = event.target.files[0];
-  if (!file) return;
-  const statusEl = document.getElementById("status-ekstrak-kaldik");
-  const catatanEl = document.getElementById("kaldik-catatan");
-  statusEl.textContent = `⏳ Membaca isi "${file.name}"...`;
-
-  try {
-    const text = await bacaTeksDariFile(file);
-    catatanEl.value = text.slice(0, 6000);
-    if (!document.getElementById("kaldik-nama").value) {
-      document.getElementById("kaldik-nama").value = file.name.replace(/\.[^/.]+$/, "");
-    }
-    statusEl.textContent = `✅ Isi Kaldik berhasil dibaca (${text.length.toLocaleString("id-ID")} karakter) untuk referensi AI RPE.`;
-  } catch (err) {
-    statusEl.textContent = `❌ ${err.message}`;
-    showToast(err.message, "error");
-  }
-}
-
-document.getElementById("kaldik-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const payload = {
-    user_id: currentUser.id,
-    nama_kaldik: document.getElementById("kaldik-nama").value.trim(),
-    tahun_ajaran: document.getElementById("kaldik-tahun").value.trim(),
-    semester: document.getElementById("kaldik-semester").value,
-    link_drive: document.getElementById("kaldik-link").value.trim(),
-    catatan_minggu_efektif: document.getElementById("kaldik-catatan").value.trim(),
-  };
-
-  const { error } = await supabaseClient.from("dokumen_kaldik").insert([payload]);
-  if (error) return showToast("Gagal menyimpan Kaldik: " + error.message, "error");
-
-  showToast("Dokumen Kaldik berhasil disimpan!");
-  document.getElementById("kaldik-nama").value = "";
-  document.getElementById("kaldik-catatan").value = "";
-  document.getElementById("status-ekstrak-kaldik").textContent = "";
-  await fetchKaldik();
-});
-
-async function fetchKaldik() {
-  const { data } = await supabaseClient.from("dokumen_kaldik").select("*").order("created_at", { ascending: false });
-  kaldikData = data || [];
-  document.getElementById("stat-total-kaldik").textContent = `${kaldikData.length} Dokumen Kaldik`;
-
-  const container = document.getElementById("kaldik-list-container");
-  if (!kaldikData.length) {
-    container.innerHTML = `<p class="text-xs text-slate-400">Belum ada dokumen Kaldik tersimpan.</p>`;
-  } else {
-    container.innerHTML = kaldikData.map((k) => `
-      <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
-        <div class="min-w-0">
-          <a href="${escapeHTML(k.link_drive)}" target="_blank" rel="noopener noreferrer" class="text-xs font-bold text-blue-700 hover:underline flex items-center gap-1.5 truncate">
-            <i data-lucide="external-link" class="w-3.5 h-3.5 shrink-0"></i>
-            <span class="truncate">${escapeHTML(k.nama_kaldik)}</span>
-          </a>
-          <p class="text-[11px] text-slate-500 mt-0.5">TA ${escapeHTML(k.tahun_ajaran || "-")} &bull; ${escapeHTML(k.semester || "-")}</p>
-        </div>
-        <button onclick="hapusKaldik('${k.id}')" title="Hapus Kaldik" class="p-1.5 text-slate-400 hover:text-red-600 rounded-lg">
-          <i data-lucide="trash-2" class="w-4 h-4"></i>
-        </button>
-      </div>
-    `).join("");
-  }
-
-  const rpeKaldik = document.getElementById("rpe-kaldik-id");
-  if (rpeKaldik) {
-    rpeKaldik.innerHTML = `<option value="">-- Gunakan Kaldik Tersimpan (Opsional) --</option>` +
-      kaldikData.map((k) => `<option value="${k.id}">${escapeHTML(k.nama_kaldik)} (${escapeHTML(k.semester)})</option>`).join("");
-  }
-  lucide.createIcons();
-}
-
-async function hapusKaldik(id) {
-  if (!confirm("Hapus tautan Kaldik ini?")) return;
-  await supabaseClient.from("dokumen_kaldik").delete().eq("id", id);
-  fetchKaldik();
-}
-
-// =========================================================================
-// SUBMENU 2B: JADWAL MENGAJAR GURU
-// =========================================================================
-function otomatisIsiKelasJadwal() {
-  const mapelId = document.getElementById("jadwal-mapel-id").value;
-  const m = mapelData.find((item) => item.id === mapelId);
-  if (!m) return;
-  const kelasInput = document.getElementById("jadwal-kelas");
-  if (!kelasInput.value) {
-    kelasInput.value = m.kelas.split(",")[0].trim();
-  }
-  document.getElementById("jadwal-jumlah-jam").value = m.jp_per_minggu || 2;
-}
-
-document.getElementById("jadwal-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const mapelId = document.getElementById("jadwal-mapel-id").value;
-  const m = mapelData.find((item) => item.id === mapelId);
-  if (!m) return showToast("Pilih mata pelajaran terlebih dahulu.", "error");
-
-  const payload = {
-    user_id: currentUser.id,
-    mapel_id: m.id,
-    nama_mapel: m.nama_mapel,
-    kelas: document.getElementById("jadwal-kelas").value.trim(),
-    hari: document.getElementById("jadwal-hari").value,
-    jam_ke: document.getElementById("jadwal-jam-ke").value.trim(),
-    jumlah_jam: parseInt(document.getElementById("jadwal-jumlah-jam").value, 10) || 2,
-  };
-
-  const { error } = await supabaseClient.from("jadwal_guru").insert([payload]);
-  if (error) return showToast("Gagal menyimpan jadwal: " + error.message, "error");
-
-  showToast("Jadwal mengajar ditambahkan!");
-  document.getElementById("jadwal-jam-ke").value = "";
-  await fetchJadwal();
-});
-
-async function fetchJadwal() {
-  const { data } = await supabaseClient.from("jadwal_guru").select("*").order("created_at", { ascending: true });
-  jadwalData = data || [];
-
-  const urutanHari = { Senin: 1, Selasa: 2, Rabu: 3, Kamis: 4, Jumat: 5, Sabtu: 6 };
-  jadwalData.sort((a, b) => (urutanHari[a.hari] || 9) - (urutanHari[b.hari] || 9));
-
-  const totalJP = jadwalData.reduce((sum, item) => sum + (Number(item.jumlah_jam) || 0), 0);
-  document.getElementById("badge-total-jp").textContent = `Total: ${totalJP} JP/Minggu`;
-  document.getElementById("stat-total-jp").textContent = `${totalJP} JP`;
-
-  const tbody = document.getElementById("jadwal-tbody");
-  if (!jadwalData.length) {
-    tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-400">Belum ada jadwal diinput.</td></tr>`;
-    return;
-  }
-
-  tbody.innerHTML = jadwalData.map((j) => `
-    <tr class="hover:bg-slate-50">
-      <td class="py-2 px-2.5 font-semibold text-slate-800">${escapeHTML(j.hari)}</td>
-      <td class="py-2 px-2.5">${escapeHTML(j.jam_ke)}</td>
-      <td class="py-2 px-2.5 font-semibold text-emerald-700">${escapeHTML(j.kelas)}</td>
-      <td class="py-2 px-2.5">${escapeHTML(j.nama_mapel)}</td>
-      <td class="py-2 px-2.5 text-center font-bold">${j.jumlah_jam} JP</td>
-      <td class="py-2 px-2.5 text-center">
-        <button onclick="hapusJadwal('${j.id}')" class="text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-      </td>
-    </tr>
-  `).join("");
-  lucide.createIcons();
-}
-
-async function hapusJadwal(id) {
-  if (!confirm("Hapus jadwal ini?")) return;
-  await supabaseClient.from("jadwal_guru").delete().eq("id", id);
-  fetchJadwal();
-}
-
-// =========================================================================
-// SUBMENU 3: GENERATOR RPE & DOWNLOAD WORD (.DOC) BER-KOP GAMBAR
-// =========================================================================
-document.getElementById("rpe-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const mapelId = document.getElementById("rpe-mapel-id").value;
-  const m = mapelData.find((item) => item.id === mapelId);
-  if (!m) return showToast("Pilih mata pelajaran terlebih dahulu.", "error");
-
-  const semester = document.getElementById("rpe-semester").value;
-  const kaldikId = document.getElementById("rpe-kaldik-id").value;
-  const k = kaldikData.find((item) => item.id === kaldikId);
-  const catatan = document.getElementById("rpe-catatan").value.trim();
-
-  // Ambil jadwal khusus mapel ini jika ada
-  const jadwalMapelIni = jadwalData.filter((j) => j.mapel_id === m.id || j.nama_mapel === m.nama_mapel);
-  const jadwalTeks = jadwalMapelIni.length
-    ? jadwalMapelIni.map((j) => `${j.hari} Kelas ${j.kelas} Jam ke-${j.jam_ke} (${j.jumlah_jam} JP)`).join("; ")
-    : `${m.jp_per_minggu} JP per minggu`;
-
-  const kaldikTeks = k
-    ? `${k.nama_kaldik} (${k.tahun_ajaran}): ${k.catatan_minggu_efektif || "Lihat link Drive: " + k.link_drive}`
-    : "";
-
-  const btn = document.getElementById("btn-proses-rpe");
-  const output = document.getElementById("rpe-output-container");
-  btn.disabled = true;
-  btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Menghitung Pekan Efektif...</span>`;
-  lucide.createIcons();
-
-  try {
-    const res = await fetch("/api/ai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jenis: "RPE",
-        mapel: m.nama_mapel,
-        fase: m.fase,
-        kelas: m.kelas,
-        jpPerMinggu: m.jp_per_minggu,
-        semester,
-        tahunAjaran: k?.tahun_ajaran || "2026/2027",
-        jadwalTeks,
-        kaldikTeks,
-        referensiCP: m.isi_cp,
-        detail: catatan,
-      }),
-    });
-
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Gagal memproses RPE.");
-
-    tampilkanPratinjauKopRPE();
-    output.innerHTML = data.result;
-    currentRPETitle = `RPE_${m.nama_mapel}_${semester.split(" ")[0]}`;
-    document.getElementById("btn-word-rpe").disabled = false;
-
-    // Simpan otomatis ke arsip dokumen_perangkat
-    await supabaseClient.from("dokumen_perangkat").insert([
-      {
-        user_id: currentUser.id,
-        mapel_id: m.id,
-        jenis_dokumen: "RPE",
-        judul_dokumen: `RPE ${m.nama_mapel} — ${semester}`,
-        konten_html: data.result,
-      },
-    ]);
-    await fetchRPEArsip();
-    showToast("RPE berhasil disusun dan siap diunduh ke Word!");
-  } catch (err) {
-    output.innerHTML = `<div class="p-4 rounded-xl bg-red-50 text-red-700 text-sm">${escapeHTML(err.message)}</div>`;
-    showToast(err.message, "error");
-  } finally {
-    btn.disabled = false;
-    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i><span>Proses RPE Sekarang</span>`;
-    lucide.createIcons();
-  }
-});
-
-function tampilkanPratinjauKopRPE() {
-  const kopBox = document.getElementById("rpe-preview-kop");
-  const kopImg = document.getElementById("rpe-kop-img-tag");
-  if (profilData && profilData.kop_gambar) {
-    kopImg.src = profilData.kop_gambar;
-    kopBox.classList.remove("hidden");
-  } else {
-    kopBox.classList.add("hidden");
-  }
-}
-
-async function fetchRPEArsip() {
-  const { data } = await supabaseClient
-    .from("dokumen_perangkat")
-    .select("*")
-    .eq("jenis_dokumen", "RPE")
-    .order("created_at", { ascending: false });
-
-  rpeData = data || [];
-  const container = document.getElementById("rpe-arsip-list");
-  if (!rpeData.length) {
-    container.innerHTML = `<p class="text-xs text-slate-400">Belum ada RPE tersimpan.</p>`;
-    return;
-  }
-
-  container.innerHTML = rpeData.map((r) => `
-    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
-      <button onclick="bukaArsipRPE('${r.id}')" class="text-left text-xs font-semibold text-emerald-700 hover:underline truncate">
-        ${escapeHTML(r.judul_dokumen)}
-      </button>
-      <button onclick="hapusArsipRPE('${r.id}')" class="text-slate-400 hover:text-red-600 shrink-0">
-        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-      </button>
-    </div>
-  `).join("");
-  lucide.createIcons();
-}
-
-function bukaArsipRPE(id) {
-  const item = rpeData.find((r) => r.id === id);
-  if (!item) return;
-  tampilkanPratinjauKopRPE();
-  document.getElementById("rpe-output-container").innerHTML = item.konten_html;
-  currentRPETitle = item.judul_dokumen.replace(/\s+/g, "_");
-  document.getElementById("btn-word-rpe").disabled = false;
-  showToast("Arsip RPE dimuat.");
-}
-
-async function hapusArsipRPE(id) {
-  if (!confirm("Hapus arsip RPE ini?")) return;
-  await supabaseClient.from("dokumen_perangkat").delete().eq("id", id);
-  fetchRPEArsip();
-}
-
-function downloadWordRPE() {
-  const content = document.getElementById("rpe-output-container").innerHTML;
-  const namaGuru = currentUser?.user_metadata?.full_name || "Guru Mata Pelajaran";
-  const nipGuru = profilData?.nip_guru || "-";
-  const namaKepsek = profilData?.nama_kepsek || "Kepala Sekolah";
-  const nipKepsek = profilData?.nip_kepsek || "-";
-
-  const kopHTML = profilData?.kop_gambar
-    ? `<div style="text-align:center; margin-bottom:12px;"><img src="${profilData.kop_gambar}" style="width:100%; max-width:660px; height:auto;" /></div>`
-    : `<div style="text-align:center; border-bottom:2px solid #000; padding-bottom:8px; margin-bottom:14px;">
-         <h2 style="margin:0; font-size:14pt;">${escapeHTML(profilData?.nama_sekolah || "NAMA SEKOLAH")}</h2>
-         <p style="margin:2px 0 0; font-size:10pt;">${escapeHTML(profilData?.alamat_sekolah || "")}</p>
-       </div>`;
-
-  const ttdHTML = `
-    <br><br>
-    <table style="width:100%; border:none; border-collapse:collapse; font-size:11pt;">
-      <tr>
-        <td style="border:none; width:50%; text-align:center;">
-          Mengetahui,<br>Kepala Sekolah<br><br><br><br>
-          <strong><u>${escapeHTML(namaKepsek)}</u></strong><br>
-          NIP. ${escapeHTML(nipKepsek)}
-        </td>
-        <td style="border:none; width:50%; text-align:center;">
-          Guru Mata Pelajaran,<br>&nbsp;<br><br><br><br>
-          <strong><u>${escapeHTML(namaGuru)}</u></strong><br>
-          NIP. ${escapeHTML(nipGuru)}
-        </td>
-      </tr>
-    </table>`;
-
-  const html = `
-    <html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
-    <head>
-      <meta charset='utf-8'>
-      <style>
-        body { font-family: 'Times New Roman', serif; font-size: 11pt; color: #000; }
-        h3 { font-size: 12pt; text-transform: uppercase; margin-top: 14px; margin-bottom: 6px; }
-        table { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 10.5pt; }
-        th, td { border: 1px solid #000; padding: 5px 7px; text-align: left; }
-        th { background-color: #f2f2f2; font-weight: bold; }
-      </style>
-    </head>
-    <body>
-      ${kopHTML}
-      ${content}
-      ${ttdHTML}
-    </body>
-    </html>`;
-
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob(["\ufeff", html], { type: "application/msword" }));
-  link.download = `${currentRPETitle.replace(/[^a-zA-Z0-9_-]/g, "_")}.doc`;
-  link.click();
-}
-
-// =========================================================================
-// PENGATURAN: PROFIL & KOP SURAT GAMBAR
-// =========================================================================
-function prosesGambarKop(event) {
-  const file = event.target.files[0];
-  if (!file) return;
-
-  const reader = new FileReader();
-  reader.onload = function (e) {
-    const img = new Image();
-    img.onload = function () {
-      const canvas = document.createElement("canvas");
-      const maxWidth = 1000;
-      const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-      canvas.width = img.width * scale;
-      canvas.height = img.height * scale;
-      const ctx = canvas.getContext("2d");
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-      uploadedKopBase64 = canvas.toDataURL("image/png");
-      document.getElementById("preview-kop-img").src = uploadedKopBase64;
-      document.getElementById("preview-kop-box").classList.remove("hidden");
-      showToast("Gambar kop surat siap disimpan.");
-    };
-    img.src = e.target.result;
-  };
-  reader.readAsDataURL(file);
-}
-
 async function fetchProfil() {
   const { data } = await supabaseClient.from("profil_sekolah").select("*").single();
+  profilData = data || null;
   if (data) {
-    profilData = data;
     document.getElementById("prof-sekolah").value = data.nama_sekolah || "";
     document.getElementById("prof-alamat").value = data.alamat_sekolah || "";
     document.getElementById("prof-nip-guru").value = data.nip_guru || "";
     document.getElementById("prof-kepsek").value = data.nama_kepsek || "";
     document.getElementById("prof-nip-kepsek").value = data.nip_kepsek || "";
-    document.getElementById("user-school-display").textContent = data.nama_sekolah || "Atur Kop Surat";
-
+    document.getElementById("user-school-display").textContent = data.nama_sekolah || "Atur Profil Sekolah";
     if (data.kop_gambar) {
-      uploadedKopBase64 = data.kop_gambar;
-      document.getElementById("preview-kop-img").src = data.kop_gambar;
-      document.getElementById("preview-kop-box").classList.remove("hidden");
-      document.getElementById("stat-kop").textContent = "Gambar Kop Aktif ✅";
-      document.getElementById("rpe-status-kop").textContent = "Gambar Kop Surat aktif & siap disertakan saat unduh Word.";
-    } else {
-      document.getElementById("stat-kop").textContent = data.nama_sekolah || "Belum Diatur";
+      document.getElementById("kop-preview-box").innerHTML = `<img src="${data.kop_gambar}" alt="Kop Surat" class="max-h-28 mx-auto object-contain" />`;
     }
   }
+}
+
+function handleKopUpload(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      const maxW = 1100;
+      const scale = Math.min(1, maxW / img.width);
+      canvas.width = img.width * scale;
+      canvas.height = img.height * scale;
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      const compressed = canvas.toDataURL("image/png", 0.85);
+      profilData = { ...(profilData || {}), kop_gambar: compressed };
+      document.getElementById("kop-preview-box").innerHTML = `<img src="${compressed}" alt="Kop Surat" class="max-h-28 mx-auto object-contain" />`;
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
 }
 
 document.getElementById("profil-form").addEventListener("submit", async (e) => {
@@ -791,56 +160,904 @@ document.getElementById("profil-form").addEventListener("submit", async (e) => {
     nip_guru: document.getElementById("prof-nip-guru").value.trim(),
     nama_kepsek: document.getElementById("prof-kepsek").value.trim(),
     nip_kepsek: document.getElementById("prof-nip-kepsek").value.trim(),
-    kop_gambar: uploadedKopBase64 || null,
+    kop_gambar: profilData?.kop_gambar || null,
   };
   const { error } = await supabaseClient.from("profil_sekolah").upsert(payload);
   if (error) return showToast(error.message, "error");
-  showToast("Profil & Kop Surat Gambar berhasil disimpan!");
+  showToast("Profil & Kop Surat berhasil disimpan!");
   fetchProfil();
 });
 
 // =========================================================================
-// JURNAL MENGAJAR (DASAR)
+// SUBMENU 1: MATA PELAJARAN & DOKUMEN CP
+// =========================================================================
+async function fetchMapel() {
+  const { data } = await supabaseClient.from("mata_pelajaran").select("*").order("created_at", { ascending: true });
+  mapelList = data || [];
+  renderMapelGrid();
+  syncMapelDropdowns();
+}
+
+function syncMapelDropdowns() {
+  const opts = `<option value="">-- Pilih Mata Pelajaran --</option>` +
+    mapelList.map((m) => `<option value="${m.id}">${escapeHTML(m.nama_mapel)} (${escapeHTML(m.fase)} • ${escapeHTML(m.kelas)})</option>`).join("");
+  ["jadwal-mapel-id", "rpe-mapel-id", "atp-mapel-id"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      const prev = el.value;
+      el.innerHTML = opts;
+      if (prev) el.value = prev;
+    }
+  });
+}
+
+function renderMapelGrid() {
+  const grid = document.getElementById("mapel-grid");
+  if (!mapelList.length) {
+    grid.innerHTML = `<div class="col-span-full bg-white p-8 rounded-2xl border border-dashed border-slate-300 text-center text-sm text-slate-400">Belum ada mata pelajaran. Klik <strong>+ Tambah Mapel</strong> di kanan atas.</div>`;
+    return;
+  }
+  grid.innerHTML = mapelList.map((m) => `
+    <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between gap-3">
+      <div class="space-y-2">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <span class="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full">${escapeHTML(m.fase)} • ${escapeHTML(m.jp_per_minggu)} JP/Minggu</span>
+            <h3 class="text-base font-bold text-slate-900 mt-1">${escapeHTML(m.nama_mapel)}</h3>
+            <p class="text-xs text-slate-500">Kelas: ${escapeHTML(m.kelas)} &bull; TA ${escapeHTML(m.tahun_ajaran || "2026/2027")}</p>
+          </div>
+          <div class="flex items-center gap-1">
+            <button onclick="openMapelModal('${m.id}')" title="Edit Mapel" class="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+            <button onclick="deleteMapel('${m.id}')" title="Hapus Mapel" class="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+          </div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-600 space-y-1">
+          <p class="font-semibold text-slate-700 flex items-center gap-1"><i data-lucide="file-text" class="w-3.5 h-3.5 text-emerald-600"></i> ${escapeHTML(m.nama_file_cp || "Teks CP Tersimpan")}</p>
+          <p class="line-clamp-3 text-[11px] text-slate-500">${escapeHTML(m.isi_cp)}</p>
+        </div>
+      </div>
+    </div>
+  `).join("");
+  lucide.createIcons();
+}
+
+function openMapelModal(id = null) {
+  document.getElementById("mapel-form").reset();
+  document.getElementById("mapel-id").value = "";
+  document.getElementById("mapel-nama-file").value = "";
+  document.getElementById("mapel-modal-title").textContent = id ? "Edit Mata Pelajaran & CP" : "Tambah Mata Pelajaran & CP";
+  if (id) {
+    const m = mapelList.find((x) => x.id === id);
+    if (m) {
+      document.getElementById("mapel-id").value = m.id;
+      document.getElementById("mapel-nama").value = m.nama_mapel;
+      document.getElementById("mapel-fase").value = m.fase;
+      document.getElementById("mapel-kelas").value = m.kelas;
+      document.getElementById("mapel-jp").value = m.jp_per_minggu;
+      document.getElementById("mapel-ta").value = m.tahun_ajaran || "2026/2027";
+      document.getElementById("mapel-nama-file").value = m.nama_file_cp || "";
+      document.getElementById("mapel-isi-cp").value = m.isi_cp;
+    }
+  }
+  document.getElementById("mapel-modal").classList.remove("hidden");
+  lucide.createIcons();
+}
+
+function closeMapelModal() {
+  document.getElementById("mapel-modal").classList.add("hidden");
+}
+
+async function extractTextFromFile(file) {
+  const name = file.name.toLowerCase();
+  if (name.endsWith(".txt")) {
+    return await file.text();
+  } else if (name.endsWith(".docx") && window.mammoth) {
+    const arrayBuffer = await file.arrayBuffer();
+    const res = await mammoth.extractRawText({ arrayBuffer });
+    return res.value;
+  } else if (name.endsWith(".pdf") && window.pdfjsLib) {
+    const arrayBuffer = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    let text = "";
+    const maxPages = Math.min(pdf.numPages, 35);
+    for (let i = 1; i <= maxPages; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      text += content.items.map((item) => item.str).join(" ") + "\n";
+    }
+    return text;
+  }
+  return "";
+}
+
+async function handleCPFileUpload(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  showToast("Membaca dokumen CP...");
+  const text = await extractTextFromFile(file);
+  if (text.trim()) {
+    document.getElementById("mapel-nama-file").value = file.name;
+    document.getElementById("mapel-isi-cp").value = text.trim();
+    showToast("Teks CP berhasil diekstrak!");
+  } else {
+    showToast("Gagal membaca isi file. Silakan tempel teks CP manual.", "error");
+  }
+}
+
+document.getElementById("mapel-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = document.getElementById("mapel-id").value;
+  const payload = {
+    user_id: currentUser.id,
+    nama_mapel: document.getElementById("mapel-nama").value.trim(),
+    fase: document.getElementById("mapel-fase").value,
+    kelas: document.getElementById("mapel-kelas").value.trim(),
+    jp_per_minggu: Number(document.getElementById("mapel-jp").value) || 2,
+    tahun_ajaran: document.getElementById("mapel-ta").value.trim(),
+    nama_file_cp: document.getElementById("mapel-nama-file").value || "Input Manual",
+    isi_cp: document.getElementById("mapel-isi-cp").value.trim(),
+  };
+  const { error } = id
+    ? await supabaseClient.from("mata_pelajaran").update(payload).eq("id", id)
+    : await supabaseClient.from("mata_pelajaran").insert([payload]);
+  if (error) return showToast(error.message, "error");
+  closeMapelModal();
+  showToast("Mata pelajaran & CP berhasil disimpan!");
+  fetchMapel();
+});
+
+async function deleteMapel(id) {
+  if (!confirm("Hapus mata pelajaran ini beserta data terkait?")) return;
+  const { error } = await supabaseClient.from("mata_pelajaran").delete().eq("id", id);
+  if (error) return showToast(error.message, "error");
+  showToast("Mata pelajaran dihapus.");
+  fetchMapel();
+}
+
+// =========================================================================
+// SUBMENU 2: KALDIK & JADWAL GURU
+// =========================================================================
+async function fetchKaldik() {
+  const { data } = await supabaseClient.from("dokumen_kaldik").select("*").order("created_at", { ascending: false });
+  kaldikList = data || [];
+  const listEl = document.getElementById("kaldik-list");
+  const selectRPE = document.getElementById("rpe-kaldik-id");
+  selectRPE.innerHTML = `<option value="">-- Otomatis / Kaldik Standar --</option>` +
+    kaldikList.map((k) => `<option value="${k.id}">${escapeHTML(k.nama_kaldik)} (${escapeHTML(k.semester || "")})</option>`).join("");
+  if (!kaldikList.length) {
+    listEl.innerHTML = `<p class="text-slate-400">Belum ada dokumen kaldik tersimpan.</p>`;
+    return;
+  }
+  listEl.innerHTML = kaldikList.map((k) => `
+    <div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+      <a href="${escapeHTML(k.link_drive)}" target="_blank" rel="noopener" class="font-semibold text-blue-700 hover:underline truncate pr-2">
+        🔗 ${escapeHTML(k.nama_kaldik)} (${escapeHTML(k.tahun_ajaran || "")})
+      </a>
+      <button onclick="deleteKaldik('${k.id}')" class="text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+    </div>
+  `).join("");
+  lucide.createIcons();
+}
+
+async function handleKaldikFileRead(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const text = await extractTextFromFile(file);
+  if (text.trim()) {
+    document.getElementById("kaldik-catatan").value = text.trim().slice(0, 4000);
+    showToast("Teks Kaldik berhasil dibaca untuk AI RPE!");
+  }
+}
+
+document.getElementById("kaldik-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const payload = {
+    user_id: currentUser.id,
+    nama_kaldik: document.getElementById("kaldik-nama").value.trim(),
+    tahun_ajaran: document.getElementById("kaldik-ta").value.trim(),
+    semester: document.getElementById("kaldik-semester").value,
+    link_drive: document.getElementById("kaldik-link").value.trim(),
+    catatan_minggu_efektif: document.getElementById("kaldik-catatan").value.trim(),
+  };
+  const { error } = await supabaseClient.from("dokumen_kaldik").insert([payload]);
+  if (error) return showToast(error.message, "error");
+  document.getElementById("kaldik-form").reset();
+  showToast("Dokumen Kaldik tersimpan!");
+  fetchKaldik();
+});
+
+async function deleteKaldik(id) {
+  if (!confirm("Hapus link Kaldik ini?")) return;
+  await supabaseClient.from("dokumen_kaldik").delete().eq("id", id);
+  fetchKaldik();
+}
+
+async function fetchJadwal() {
+  const { data } = await supabaseClient.from("jadwal_guru").select("*").order("created_at", { ascending: true });
+  jadwalList = data || [];
+  const totalJP = jadwalList.reduce((acc, j) => acc + (Number(j.jumlah_jam) || 0), 0);
+  document.getElementById("jadwal-total-jp").textContent = `Total: ${totalJP} JP`;
+  const listEl = document.getElementById("jadwal-list");
+  if (!jadwalList.length) {
+    listEl.innerHTML = `<p class="text-slate-400">Belum ada jadwal mengajar.</p>`;
+    return;
+  }
+  listEl.innerHTML = jadwalList.map((j) => `
+    <div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+      <div>
+        <p class="font-bold text-slate-800">${escapeHTML(j.hari)} (Jam ${escapeHTML(j.jam_ke)}) • ${escapeHTML(j.jumlah_jam)} JP</p>
+        <p class="text-[11px] text-slate-500">${escapeHTML(j.nama_mapel)} — Kelas ${escapeHTML(j.kelas)}</p>
+      </div>
+      <button onclick="deleteJadwal('${j.id}')" class="text-slate-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+    </div>
+  `).join("");
+  lucide.createIcons();
+}
+
+document.getElementById("jadwal-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const mapelId = document.getElementById("jadwal-mapel-id").value;
+  const mapelObj = mapelList.find((m) => m.id === mapelId);
+  if (!mapelObj) return showToast("Pilih mata pelajaran terlebih dahulu.", "error");
+  const payload = {
+    user_id: currentUser.id,
+    mapel_id: mapelId,
+    nama_mapel: mapelObj.nama_mapel,
+    kelas: document.getElementById("jadwal-kelas").value.trim(),
+    hari: document.getElementById("jadwal-hari").value,
+    jam_ke: document.getElementById("jadwal-jam-ke").value.trim(),
+    jumlah_jam: Number(document.getElementById("jadwal-jumlah-jp").value) || 2,
+  };
+  const { error } = await supabaseClient.from("jadwal_guru").insert([payload]);
+  if (error) return showToast(error.message, "error");
+  document.getElementById("jadwal-form").reset();
+  showToast("Jadwal mengajar ditambahkan!");
+  fetchJadwal();
+});
+
+async function deleteJadwal(id) {
+  await supabaseClient.from("jadwal_guru").delete().eq("id", id);
+  fetchJadwal();
+}
+
+// =========================================================================
+// SUBMENU 3: RINCIAN PEKAN EFEKTIF (RPE)
+// =========================================================================
+document.getElementById("rpe-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const mapelId = document.getElementById("rpe-mapel-id").value;
+  const mapelObj = mapelList.find((m) => m.id === mapelId);
+  if (!mapelObj) return showToast("Pilih mata pelajaran terlebih dahulu.", "error");
+
+  const semester = document.getElementById("rpe-semester").value;
+  const kaldikId = document.getElementById("rpe-kaldik-id").value;
+  const kaldikObj = kaldikList.find((k) => k.id === kaldikId) || kaldikList[0];
+  const jadwalMapel = jadwalList.filter((j) => j.mapel_id === mapelId).map((j) => `${j.hari} (${j.kelas}, ${j.jumlah_jam} JP)`).join("; ");
+
+  const btn = document.getElementById("btn-generate-rpe");
+  btn.disabled = true;
+  btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Menghitung RPE...</span>`;
+  lucide.createIcons();
+
+  try {
+    const res = await fetch("/api/ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jenis: "RPE",
+        mapel: mapelObj.nama_mapel,
+        kelas: mapelObj.kelas,
+        fase: mapelObj.fase,
+        jpPerMinggu: mapelObj.jp_per_minggu,
+        semester,
+        tahunAjaran: mapelObj.tahun_ajaran,
+        jadwalTeks: jadwalMapel,
+        kaldikTeks: kaldikObj?.catatan_minggu_efektif || "",
+        referensiCP: mapelObj.isi_cp,
+        detail: document.getElementById("rpe-catatan").value.trim(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Gagal membuat RPE.");
+
+    document.getElementById("rpe-output").innerHTML = data.result;
+    document.getElementById("btn-word-rpe").disabled = false;
+
+    await supabaseClient.from("dokumen_perangkat").insert([{
+      user_id: currentUser.id,
+      mapel_id: mapelId,
+      jenis_dokumen: "RPE",
+      judul_dokumen: `RPE ${mapelObj.nama_mapel} - Semester ${semester}`,
+      konten_html: data.result,
+    }]);
+    showToast("Dokumen RPE berhasil dibuat!");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i><span>Proses RPE Sekarang</span>`;
+    lucide.createIcons();
+  }
+});
+
+// =========================================================================
+// SUBMENU 4: ALUR TUJUAN PEMBELAJARAN (ATP)
+// =========================================================================
+async function onSelectATPMapel() {
+  const mapelId = document.getElementById("atp-mapel-id").value;
+  if (!mapelId) {
+    atpList = [];
+    renderATPView();
+    return;
+  }
+  const { data } = await supabaseClient
+    .from("atp_tp")
+    .select("*")
+    .eq("mapel_id", mapelId)
+    .order("urutan", { ascending: true });
+  atpList = data || [];
+  renderATPView();
+}
+
+document.getElementById("atp-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const mapelId = document.getElementById("atp-mapel-id").value;
+  const mapelObj = mapelList.find((m) => m.id === mapelId);
+  if (!mapelObj) return showToast("Pilih mata pelajaran terlebih dahulu.", "error");
+
+  if (atpList.length && !confirm("Analisis ulang dari AI akan mengganti daftar ATP mapel ini. Lanjutkan?")) return;
+
+  const btn = document.getElementById("btn-generate-atp");
+  btn.disabled = true;
+  btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Menganalisis CP...</span>`;
+  lucide.createIcons();
+
+  try {
+    const res = await fetch("/api/ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jenis: "ATP",
+        mapel: mapelObj.nama_mapel,
+        kelas: mapelObj.kelas,
+        fase: mapelObj.fase,
+        jpPerMinggu: mapelObj.jp_per_minggu,
+        referensiCP: mapelObj.isi_cp,
+        topik: document.getElementById("atp-topik-konteks").value.trim(),
+        jumlahTP: document.getElementById("atp-jumlah-tp").value.trim(),
+        detail: document.getElementById("atp-catatan").value.trim(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Gagal menyusun ATP.");
+
+    const items = Array.isArray(data.items) ? data.items : [];
+    if (!items.length) throw new Error("AI tidak mengembalikan daftar TP.");
+
+    await supabaseClient.from("atp_tp").delete().eq("mapel_id", mapelId);
+
+    const rowsToInsert = items.map((item, idx) => ({
+      user_id: currentUser.id,
+      mapel_id: mapelId,
+      urutan: idx + 1,
+      kode_tp: item.kode_tp || `TP-${String(idx + 1).padStart(2, "0")}`,
+      semester: item.semester === "Genap" ? "Genap" : "Ganjil",
+      elemen: item.elemen || "-",
+      capaian_pembelajaran: item.capaian_pembelajaran || "-",
+      level_solo: item.level_solo || "Relational",
+      tujuan_pembelajaran: item.tujuan_pembelajaran || "-",
+      topik_materi: item.topik_materi || "-",
+      strategi_model: item.strategi_model || "Project Based Learning (PjBL)",
+      metode_pembelajaran: item.metode_pembelajaran || "Diskusi, Observasi, Praktik",
+      alokasi_jp: Number(item.alokasi_jp) || mapelObj.jp_per_minggu || 4,
+    }));
+
+    const { error } = await supabaseClient.from("atp_tp").insert(rowsToInsert);
+    if (error) throw new Error(error.message);
+
+    showToast(`Berhasil menyusun ${rowsToInsert.length} Tujuan Pembelajaran!`);
+    await onSelectATPMapel();
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i><span>Analisis CP → ATP</span>`;
+    lucide.createIcons();
+  }
+});
+
+function renderATPView() {
+  const flowEl = document.getElementById("atp-flow-container");
+  const tbody = document.getElementById("atp-tbody");
+  const btnWord = document.getElementById("btn-word-atp");
+
+  const totalJP = atpList.reduce((s, x) => s + (Number(x.alokasi_jp) || 0), 0);
+  const ganjilJP = atpList.filter((x) => x.semester === "Ganjil").reduce((s, x) => s + (Number(x.alokasi_jp) || 0), 0);
+  const genapJP = atpList.filter((x) => x.semester === "Genap").reduce((s, x) => s + (Number(x.alokasi_jp) || 0), 0);
+
+  document.getElementById("atp-stat-total").textContent = `Total: ${atpList.length} TP (${totalJP} JP)`;
+  document.getElementById("atp-stat-ganjil").textContent = `Ganjil: ${ganjilJP} JP`;
+  document.getElementById("atp-stat-genap").textContent = `Genap: ${genapJP} JP`;
+  btnWord.disabled = atpList.length === 0;
+
+  if (!atpList.length) {
+    flowEl.innerHTML = `<p class="text-xs text-slate-400">Belum ada alur TP untuk mata pelajaran ini.</p>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="p-8 text-center text-slate-400">Belum ada data ATP. Pilih mata pelajaran lalu klik <strong>Analisis CP → ATP</strong> atau klik <strong>+ Tambah Baris TP Manual</strong>.</td></tr>`;
+    return;
+  }
+
+  // Render Bagian I: Diagram Alur Linier
+  flowEl.innerHTML = atpList.map((item, idx) => `
+    <div class="flex items-center gap-2">
+      <div class="px-3 py-2 rounded-xl border ${item.semester === "Ganjil" ? "bg-emerald-50 border-emerald-200 text-emerald-900" : "bg-teal-50 border-teal-200 text-teal-900"} max-w-[230px]">
+        <div class="flex items-center justify-between gap-2 text-[10px] font-bold">
+          <span>${escapeHTML(item.kode_tp || `TP-${idx + 1}`)} • ${escapeHTML(item.semester)}</span>
+          <span class="px-1.5 py-0.5 rounded bg-white/80">${item.alokasi_jp} JP</span>
+        </div>
+        <p class="text-[11px] font-semibold mt-0.5 line-clamp-2">${escapeHTML(item.topik_materi)}</p>
+        <p class="text-[10px] opacity-75 mt-0.5">${escapeHTML(item.level_solo || "")}</p>
+      </div>
+      ${idx < atpList.length - 1 ? `<i data-lucide="arrow-right" class="w-4 h-4 text-slate-400 shrink-0"></i>` : ""}
+    </div>
+  `).join("");
+
+  // Render Bagian II: Tabel Matriks 7 Kolom
+  tbody.innerHTML = atpList.map((item, idx) => `
+    <tr class="hover:bg-slate-50/80 align-top">
+      <td class="p-2.5">
+        <div class="flex items-center gap-1">
+          <span class="font-bold text-slate-800">#${idx + 1}</span>
+          <button onclick="moveATPItem(${idx}, -1)" ${idx === 0 ? "disabled" : ""} title="Geser Naik" class="p-0.5 rounded hover:bg-slate-200 disabled:opacity-30"><i data-lucide="arrow-up" class="w-3.5 h-3.5"></i></button>
+          <button onclick="moveATPItem(${idx}, 1)" ${idx === atpList.length - 1 ? "disabled" : ""} title="Geser Turun" class="p-0.5 rounded hover:bg-slate-200 disabled:opacity-30"><i data-lucide="arrow-down" class="w-3.5 h-3.5"></i></button>
+        </div>
+        <span class="inline-block mt-1 px-2 py-0.5 rounded text-[10px] font-bold ${item.semester === "Ganjil" ? "bg-emerald-100 text-emerald-800" : "bg-teal-100 text-teal-800"}">${escapeHTML(item.semester)}</span>
+      </td>
+      <td class="p-2.5 font-semibold text-slate-800">${escapeHTML(item.elemen || "-")}</td>
+      <td class="p-2.5 text-[11px] text-slate-600">${escapeHTML(item.capaian_pembelajaran || "-")}</td>
+      <td class="p-2.5 space-y-1">
+        <div class="flex items-center gap-1.5">
+          <span class="px-2 py-0.5 rounded bg-slate-800 text-white text-[10px] font-bold">${escapeHTML(item.kode_tp || `TP-${idx + 1}`)}</span>
+          <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">${escapeHTML(item.level_solo || "Relational")}</span>
+        </div>
+        <p class="text-slate-800 leading-relaxed">${escapeHTML(item.tujuan_pembelajaran)}</p>
+      </td>
+      <td class="p-2.5 text-slate-700">${escapeHTML(item.topik_materi)}</td>
+      <td class="p-2.5 text-slate-700">${escapeHTML(item.strategi_model || "-")}</td>
+      <td class="p-2.5 text-slate-700">${escapeHTML(item.metode_pembelajaran || "-")}</td>
+      <td class="p-2.5 text-center font-bold text-slate-900">${item.alokasi_jp} JP</td>
+      <td class="p-2.5 text-center">
+        <div class="flex items-center justify-center gap-1">
+          <button onclick="openATPModal('${item.id}')" title="Edit TP" class="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+          <button onclick="deleteATPItem('${item.id}')" title="Hapus TP" class="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+        </div>
+      </td>
+    </tr>
+  `).join("");
+
+  lucide.createIcons();
+}
+
+function openATPModal(id = null) {
+  const mapelId = document.getElementById("atp-mapel-id").value;
+  if (!mapelId) return showToast("Pilih mata pelajaran terlebih dahulu.", "error");
+  const mapelObj = mapelList.find((m) => m.id === mapelId);
+
+  document.getElementById("atp-item-form").reset();
+  document.getElementById("atp-item-id").value = "";
+  const nextNum = atpList.length + 1;
+  document.getElementById("atp-item-kode").value = `TP-${String(nextNum).padStart(2, "0")}`;
+  document.getElementById("atp-item-urutan").value = nextNum;
+  document.getElementById("atp-item-jp").value = mapelObj?.jp_per_minggu || 4;
+  document.getElementById("atp-item-cp").value = mapelObj?.isi_cp?.slice(0, 600) || "";
+  document.getElementById("atp-modal-title").textContent = id ? "Edit Tujuan Pembelajaran (ATP)" : "Tambah Tujuan Pembelajaran Manual";
+
+  if (id) {
+    const item = atpList.find((x) => x.id === id);
+    if (item) {
+      document.getElementById("atp-item-id").value = item.id;
+      document.getElementById("atp-item-kode").value = item.kode_tp || "";
+      document.getElementById("atp-item-urutan").value = item.urutan || 1;
+      document.getElementById("atp-item-semester").value = item.semester || "Ganjil";
+      document.getElementById("atp-item-jp").value = item.alokasi_jp || 4;
+      document.getElementById("atp-item-elemen").value = item.elemen || "";
+      document.getElementById("atp-item-solo").value = item.level_solo || "Relational";
+      document.getElementById("atp-item-cp").value = item.capaian_pembelajaran || "";
+      document.getElementById("atp-item-tp").value = item.tujuan_pembelajaran || "";
+      document.getElementById("atp-item-materi").value = item.topik_materi || "";
+      document.getElementById("atp-item-strategi").value = item.strategi_model || "";
+      document.getElementById("atp-item-metode").value = item.metode_pembelajaran || "";
+    }
+  }
+  document.getElementById("atp-modal").classList.remove("hidden");
+  lucide.createIcons();
+}
+
+function closeATPModal() {
+  document.getElementById("atp-modal").classList.add("hidden");
+}
+
+document.getElementById("atp-item-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const mapelId = document.getElementById("atp-mapel-id").value;
+  const id = document.getElementById("atp-item-id").value;
+  const payload = {
+    user_id: currentUser.id,
+    mapel_id: mapelId,
+    kode_tp: document.getElementById("atp-item-kode").value.trim(),
+    urutan: Number(document.getElementById("atp-item-urutan").value) || 1,
+    semester: document.getElementById("atp-item-semester").value,
+    alokasi_jp: Number(document.getElementById("atp-item-jp").value) || 2,
+    elemen: document.getElementById("atp-item-elemen").value.trim(),
+    level_solo: document.getElementById("atp-item-solo").value,
+    capaian_pembelajaran: document.getElementById("atp-item-cp").value.trim(),
+    tujuan_pembelajaran: document.getElementById("atp-item-tp").value.trim(),
+    topik_materi: document.getElementById("atp-item-materi").value.trim(),
+    strategi_model: document.getElementById("atp-item-strategi").value.trim(),
+    metode_pembelajaran: document.getElementById("atp-item-metode").value.trim(),
+  };
+
+  const { error } = id
+    ? await supabaseClient.from("atp_tp").update(payload).eq("id", id)
+    : await supabaseClient.from("atp_tp").insert([payload]);
+
+  if (error) return showToast(error.message, "error");
+  closeATPModal();
+  showToast("Baris Tujuan Pembelajaran disimpan!");
+  await onSelectATPMapel();
+});
+
+async function moveATPItem(index, direction) {
+  const targetIdx = index + direction;
+  if (targetIdx < 0 || targetIdx >= atpList.length) return;
+  const curr = atpList[index];
+  const swap = atpList[targetIdx];
+  await Promise.all([
+    supabaseClient.from("atp_tp").update({ urutan: targetIdx + 1 }).eq("id", curr.id),
+    supabaseClient.from("atp_tp").update({ urutan: index + 1 }).eq("id", swap.id),
+  ]);
+  await onSelectATPMapel();
+}
+
+async function deleteATPItem(id) {
+  if (!confirm("Hapus Tujuan Pembelajaran ini dari ATP?")) return;
+  const { error } = await supabaseClient.from("atp_tp").delete().eq("id", id);
+  if (error) return showToast(error.message, "error");
+  showToast("TP dihapus.");
+  await onSelectATPMapel();
+}
+
+function buildKopHTML() {
+  if (profilData?.kop_gambar) {
+    return `<div style="text-align:center;margin-bottom:12px;"><img src="${profilData.kop_gambar}" style="max-width:100%;height:auto;" /></div>`;
+  }
+  if (profilData?.nama_sekolah) {
+    return `<div style="text-align:center;border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:14px;">
+      <h2 style="margin:0;font-size:15pt;">${escapeHTML(profilData.nama_sekolah)}</h2>
+      <p style="margin:2px 0 0;font-size:10pt;">${escapeHTML(profilData.alamat_sekolah || "")}</p>
+    </div>`;
+  }
+  return "";
+}
+
+function buildSignatureHTML() {
+  const namaGuru = currentUser?.user_metadata?.full_name || "Guru Mata Pelajaran";
+  const nipGuru = profilData?.nip_guru || "-";
+  const namaKepsek = profilData?.nama_kepsek || "Kepala Sekolah";
+  const nipKepsek = profilData?.nip_kepsek || "-";
+  return `<table style="width:100%;border:none;margin-top:28px;">
+    <tr>
+      <td style="border:none;width:50%;text-align:center;">
+        Mengetahui,<br>Kepala Sekolah<br><br><br><br>
+        <strong><u>${escapeHTML(namaKepsek)}</u></strong><br>NIP. ${escapeHTML(nipKepsek)}
+      </td>
+      <td style="border:none;width:50%;text-align:center;">
+        Guru Mata Pelajaran,<br>&nbsp;<br><br><br><br>
+        <strong><u>${escapeHTML(namaGuru)}</u></strong><br>NIP. ${escapeHTML(nipGuru)}
+      </td>
+    </tr>
+  </table>`;
+}
+
+function downloadWordFromElement(elementId, prefix) {
+  const content = document.getElementById(elementId).innerHTML;
+  const fullHtml = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
+    <head><meta charset='utf-8'><style>
+      body{font-family:'Times New Roman',serif;font-size:11pt;line-height:1.4}
+      table{width:100%;border-collapse:collapse;margin:10px 0}
+      th,td{border:1px solid #000;padding:5px;vertical-align:top;font-size:10pt}
+      th{background:#f1f5f9;font-weight:bold}
+    </style></head>
+    <body>${buildKopHTML()}${content}${buildSignatureHTML()}</body></html>`;
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob(["\ufeff", fullHtml], { type: "application/msword" }));
+  link.download = `${prefix}_Dokumen.doc`;
+  link.click();
+}
+
+function downloadATPWord() {
+  const mapelId = document.getElementById("atp-mapel-id").value;
+  const mapelObj = mapelList.find((m) => m.id === mapelId);
+  if (!mapelObj || !atpList.length) return;
+
+  const flowHtml = `<p style="background:#f8fafc;border:1px solid #94a3b8;padding:10px;font-size:10.5pt;">` +
+    atpList.map((x) => `<strong>[${escapeHTML(x.kode_tp)}]</strong> ${escapeHTML(x.topik_materi)} (${escapeHTML(x.semester)}, ${x.alokasi_jp} JP)`).join(" &rarr; ") +
+    `</p>`;
+
+  const rowsHtml = atpList.map((item) => `
+    <tr>
+      <td>${escapeHTML(item.elemen || "-")}</td>
+      <td>${escapeHTML(item.capaian_pembelajaran || "-")}</td>
+      <td><strong>${escapeHTML(item.kode_tp)}</strong> (${escapeHTML(item.level_solo || "-")})<br>${escapeHTML(item.tujuan_pembelajaran)}</td>
+      <td>${escapeHTML(item.topik_materi)}</td>
+      <td>${escapeHTML(item.strategi_model || "-")}</td>
+      <td>${escapeHTML(item.metode_pembelajaran || "-")}</td>
+      <td style="text-align:center;">${item.alokasi_jp} JP<br><em>(${escapeHTML(item.semester)})</em></td>
+    </tr>
+  `).join("");
+
+  const totalJP = atpList.reduce((s, x) => s + (Number(x.alokasi_jp) || 0), 0);
+
+  const docBody = `
+    <h3 style="text-align:center;margin-bottom:4px;">ALUR TUJUAN PEMBELAJARAN (ATP)</h3>
+    <table style="width:100%;border:none;margin-bottom:10px;">
+      <tr><td style="border:none;width:22%;"><strong>Mata Pelajaran</strong></td><td style="border:none;">: ${escapeHTML(mapelObj.nama_mapel)}</td></tr>
+      <tr><td style="border:none;"><strong>Fase / Kelas</strong></td><td style="border:none;">: ${escapeHTML(mapelObj.fase)} / ${escapeHTML(mapelObj.kelas)}</td></tr>
+      <tr><td style="border:none;"><strong>Tahun Ajaran</strong></td><td style="border:none;">: ${escapeHTML(mapelObj.tahun_ajaran || "2026/2027")} (Total: ${totalJP} JP)</td></tr>
+    </table>
+    <h4>I. VISUAL ALUR TUJUAN PEMBELAJARAN (LINIER 1 FASE)</h4>
+    ${flowHtml}
+    <h4>II. LAMPIRAN MATRIKS RINCIAN ALUR TUJUAN PEMBELAJARAN</h4>
+    <table>
+      <thead>
+        <tr>
+          <th>Elemen</th>
+          <th>Capaian Pembelajaran (CP)</th>
+          <th>Kode & Tujuan Pembelajaran (TP)</th>
+          <th>Materi</th>
+          <th>Strategi / Model Pembelajaran</th>
+          <th>Metode Pembelajaran</th>
+          <th>Alokasi Waktu</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+  `;
+
+  const fullHtml = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
+    <head><meta charset='utf-8'><style>
+      @page { size: landscape; margin: 1.5cm; }
+      body{font-family:'Times New Roman',serif;font-size:10.5pt;line-height:1.35}
+      table{width:100%;border-collapse:collapse;margin:8px 0}
+      th,td{border:1px solid #000;padding:5px;vertical-align:top;font-size:9.5pt}
+      th{background:#f1f5f9;font-weight:bold;text-align:center}
+    </style></head>
+    <body>${buildKopHTML()}${docBody}${buildSignatureHTML()}</body></html>`;
+
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob(["\ufeff", fullHtml], { type: "application/msword" }));
+  link.download = `ATP_${mapelObj.nama_mapel.replace(/\s+/g, "_")}.doc`;
+  link.click();
+}
+
+// =========================================================================
+// JURNAL, ABSENSI & NILAI
 // =========================================================================
 async function fetchJurnal() {
   const { data } = await supabaseClient.from("jurnal_mengajar").select("*").order("tanggal", { ascending: false });
   jurnalData = data || [];
-  document.getElementById("stat-total-jurnal").textContent = jurnalData.length;
-  const tbody = document.getElementById("jurnal-tbody");
-  if (!tbody) return;
-  tbody.innerHTML = jurnalData.length
-    ? jurnalData.map((j, i) => `
-        <tr>
-          <td class="py-2.5 px-3">${i + 1}</td>
-          <td class="py-2.5 px-3">${escapeHTML(j.tanggal)}</td>
-          <td class="py-2.5 px-3 font-semibold text-emerald-700">${escapeHTML(j.kelas)}</td>
-          <td class="py-2.5 px-3">${escapeHTML(j.mata_pelajaran)}</td>
-          <td class="py-2.5 px-3">${escapeHTML(j.materi)}</td>
-          <td class="py-2.5 px-3 text-xs">${escapeHTML(j.kehadiran)}</td>
-        </tr>`).join("")
-    : `<tr><td colspan="6" class="py-6 text-center text-slate-400">Belum ada data jurnal.</td></tr>`;
+  renderJurnalTable();
 }
 
-document.getElementById("jurnal-form")?.addEventListener("submit", async (e) => {
+function getFilteredJurnal() {
+  const bulan = document.getElementById("filter-bulan").value;
+  return bulan ? jurnalData.filter((j) => j.tanggal?.startsWith(bulan)) : jurnalData;
+}
+
+function renderJurnalTable() {
+  const list = getFilteredJurnal();
+  const tbody = document.getElementById("jurnal-tbody");
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="p-6 text-center text-slate-400">Belum ada data jurnal.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = list.map((j) => `
+    <tr>
+      <td class="p-2.5">${escapeHTML(j.tanggal)}</td>
+      <td class="p-2.5">${escapeHTML(j.jam_ke)}</td>
+      <td class="p-2.5 font-semibold">${escapeHTML(j.kelas)}</td>
+      <td class="p-2.5">${escapeHTML(j.mata_pelajaran)}</td>
+      <td class="p-2.5">${escapeHTML(j.materi)} ${j.foto_url ? `<a href="${escapeHTML(j.foto_url)}" target="_blank" class="text-blue-600 underline ml-1">[Foto]</a>` : ""}</td>
+      <td class="p-2.5">${escapeHTML(j.kehadiran)}</td>
+      <td class="p-2.5">${escapeHTML(j.refleksi || "-")}</td>
+      <td class="p-2.5 no-print">
+        <button onclick="editJurnal('${j.id}')" class="text-amber-600 hover:underline mr-2">Edit</button>
+        <button onclick="deleteJurnal('${j.id}')" class="text-red-600 hover:underline">Hapus</button>
+      </td>
+    </tr>
+  `).join("");
+}
+
+document.getElementById("jurnal-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  const id = document.getElementById("jurnal-id").value;
   const payload = {
     user_id: currentUser.id,
     tanggal: document.getElementById("jurnal-tanggal").value,
     jam_ke: document.getElementById("jurnal-jam").value.trim(),
     kelas: document.getElementById("jurnal-kelas").value.trim(),
-    mata_pelajaran: document.getElementById("jurnal-mapel").value,
+    mata_pelajaran: document.getElementById("jurnal-mapel").value.trim(),
     materi: document.getElementById("jurnal-materi").value.trim(),
     kehadiran: document.getElementById("jurnal-kehadiran").value.trim(),
+    foto_url: document.getElementById("jurnal-foto").value.trim(),
     refleksi: document.getElementById("jurnal-refleksi").value.trim(),
   };
-  const { error } = await supabaseClient.from("jurnal_mengajar").insert([payload]);
+  const { error } = id
+    ? await supabaseClient.from("jurnal_mengajar").update(payload).eq("id", id)
+    : await supabaseClient.from("jurnal_mengajar").insert([payload]);
   if (error) return showToast(error.message, "error");
-  showToast("Jurnal disimpan.");
-  e.target.reset();
+  resetJurnalForm();
+  showToast("Jurnal berhasil disimpan!");
   fetchJurnal();
 });
 
-function escapeHTML(str) {
-  if (!str) return "";
-  return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function editJurnal(id) {
+  const j = jurnalData.find((x) => x.id === id);
+  if (!j) return;
+  document.getElementById("jurnal-id").value = j.id;
+  document.getElementById("jurnal-tanggal").value = j.tanggal;
+  document.getElementById("jurnal-jam").value = j.jam_ke;
+  document.getElementById("jurnal-kelas").value = j.kelas;
+  document.getElementById("jurnal-mapel").value = j.mata_pelajaran;
+  document.getElementById("jurnal-materi").value = j.materi;
+  document.getElementById("jurnal-kehadiran").value = j.kehadiran;
+  document.getElementById("jurnal-foto").value = j.foto_url || "";
+  document.getElementById("jurnal-refleksi").value = j.refleksi || "";
+  document.getElementById("btn-cancel-edit").classList.remove("hidden");
+}
+
+function resetJurnalForm() {
+  document.getElementById("jurnal-form").reset();
+  document.getElementById("jurnal-id").value = "";
+  document.getElementById("jurnal-tanggal").value = new Date().toISOString().split("T")[0];
+  document.getElementById("btn-cancel-edit").classList.add("hidden");
+}
+
+async function deleteJurnal(id) {
+  if (!confirm("Hapus catatan jurnal ini?")) return;
+  await supabaseClient.from("jurnal_mengajar").delete().eq("id", id);
+  fetchJurnal();
+}
+
+function exportJurnalCSV() {
+  const list = getFilteredJurnal();
+  if (!list.length) return showToast("Tidak ada data jurnal.", "error");
+  const rows = [["Tanggal", "Jam", "Kelas", "Mapel", "Materi", "Kehadiran", "Refleksi"], ...list.map((j) => [j.tanggal, j.jam_ke, j.kelas, j.mata_pelajaran, j.materi, j.kehadiran, j.refleksi || ""])];
+  const csv = "\uFEFF" + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+  a.download = "Jurnal_Mengajar.csv";
+  a.click();
+}
+
+function printLaporanPDF() {
+  document.getElementById("print-kop-area").innerHTML = buildKopHTML() + `<h3 style="margin:6px 0 0;font-weight:bold;">LAPORAN JURNAL MENGAJAR GURU</h3>`;
+  window.print();
+}
+
+async function fetchSiswa() {
+  const { data } = await supabaseClient.from("data_siswa").select("*").order("kelas").order("nama_siswa");
+  siswaData = data || [];
+  const kelasList = [...new Set(siswaData.map((s) => s.kelas))];
+  const opts = `<option value="">Semua Kelas</option>` + kelasList.map((k) => `<option value="${escapeHTML(k)}">${escapeHTML(k)}</option>`).join("");
+  document.getElementById("absensi-filter-kelas").innerHTML = opts;
+  document.getElementById("nilai-filter-kelas").innerHTML = opts;
+  renderAbsensiTable();
+  renderNilaiTable();
+}
+
+document.getElementById("siswa-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const payload = {
+    user_id: currentUser.id,
+    kelas: document.getElementById("siswa-kelas").value.trim().toUpperCase(),
+    nis: document.getElementById("siswa-nis").value.trim(),
+    nama_siswa: document.getElementById("siswa-nama").value.trim(),
+  };
+  const { error } = await supabaseClient.from("data_siswa").insert([payload]);
+  if (error) return showToast(error.message, "error");
+  document.getElementById("siswa-nama").value = "";
+  document.getElementById("siswa-nis").value = "";
+  showToast("Siswa ditambahkan!");
+  fetchSiswa();
+});
+
+async function fetchAbsensi() {
+  const tgl = document.getElementById("absensi-tanggal").value;
+  const { data } = await supabaseClient.from("absensi_siswa").select("*").eq("tanggal", tgl);
+  absensiMap = {};
+  (data || []).forEach((a) => { absensiMap[a.siswa_id] = a.status; });
+  renderAbsensiTable();
+}
+
+function renderAbsensiTable() {
+  const fk = document.getElementById("absensi-filter-kelas").value;
+  const list = fk ? siswaData.filter((s) => s.kelas === fk) : siswaData;
+  document.getElementById("absensi-tbody").innerHTML = list.map((s, idx) => {
+    const st = absensiMap[s.id] || "Hadir";
+    return `<tr>
+      <td class="p-2.5">${idx + 1}</td>
+      <td class="p-2.5 font-semibold">${escapeHTML(s.kelas)}</td>
+      <td class="p-2.5">${escapeHTML(s.nama_siswa)}</td>
+      <td class="p-2.5 space-x-1">
+        ${["Hadir", "Sakit", "Izin", "Alpa"].map((opt) => `<button onclick="setAbsensi('${s.id}','${opt}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold ${st === opt ? "bg-emerald-600 text-white" : "bg-slate-100 text-slate-600"}">${opt}</button>`).join("")}
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+async function setAbsensi(siswaId, status) {
+  const tanggal = document.getElementById("absensi-tanggal").value;
+  await supabaseClient.from("absensi_siswa").upsert({ user_id: currentUser.id, siswa_id: siswaId, tanggal, status }, { onConflict: "siswa_id,tanggal" });
+  absensiMap[siswaId] = status;
+  renderAbsensiTable();
+}
+
+async function fetchNilai() {
+  const mapel = document.getElementById("nilai-mapel").value.trim() || "Projek IPAS";
+  const { data } = await supabaseClient.from("nilai_siswa").select("*").eq("mata_pelajaran", mapel);
+  nilaiMap = {};
+  (data || []).forEach((n) => { nilaiMap[n.siswa_id] = n; });
+  renderNilaiTable();
+}
+
+function renderNilaiTable() {
+  const fk = document.getElementById("nilai-filter-kelas").value;
+  const list = fk ? siswaData.filter((s) => s.kelas === fk) : siswaData;
+  document.getElementById("nilai-tbody").innerHTML = list.map((s, idx) => {
+    const n = nilaiMap[s.id] || { nilai_tugas: 0, nilai_uh: 0, nilai_sts: 0, nilai_sas: 0 };
+    const avg = ((Number(n.nilai_tugas) + Number(n.nilai_uh) + Number(n.nilai_sts) + Number(n.nilai_sas)) / 4).toFixed(1);
+    return `<tr>
+      <td class="p-2.5">${idx + 1}</td>
+      <td class="p-2.5 font-semibold">${escapeHTML(s.kelas)}</td>
+      <td class="p-2.5">${escapeHTML(s.nama_siswa)}</td>
+      <td class="p-2 text-center"><input type="number" id="tgs-${s.id}" value="${n.nilai_tugas}" class="w-14 px-1.5 py-1 border rounded text-center" /></td>
+      <td class="p-2 text-center"><input type="number" id="uh-${s.id}" value="${n.nilai_uh}" class="w-14 px-1.5 py-1 border rounded text-center" /></td>
+      <td class="p-2 text-center"><input type="number" id="sts-${s.id}" value="${n.nilai_sts}" class="w-14 px-1.5 py-1 border rounded text-center" /></td>
+      <td class="p-2 text-center"><input type="number" id="sas-${s.id}" value="${n.nilai_sas}" class="w-14 px-1.5 py-1 border rounded text-center" /></td>
+      <td class="p-2.5 text-center font-bold">${avg}</td>
+      <td class="p-2.5 text-center"><button onclick="saveNilai('${s.id}')" class="px-2.5 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold">Simpan</button></td>
+    </tr>`;
+  }).join("");
+}
+
+async function saveNilai(siswaId) {
+  const mapel = document.getElementById("nilai-mapel").value.trim() || "Projek IPAS";
+  const payload = {
+    user_id: currentUser.id,
+    siswa_id: siswaId,
+    mata_pelajaran: mapel,
+    nilai_tugas: Number(document.getElementById(`tgs-${siswaId}`).value) || 0,
+    nilai_uh: Number(document.getElementById(`uh-${siswaId}`).value) || 0,
+    nilai_sts: Number(document.getElementById(`sts-${siswaId}`).value) || 0,
+    nilai_sas: Number(document.getElementById(`sas-${siswaId}`).value) || 0,
+  };
+  const { error } = await supabaseClient.from("nilai_siswa").upsert(payload, { onConflict: "siswa_id,mata_pelajaran" });
+  if (error) return showToast(error.message, "error");
+  showToast("Nilai disimpan!");
+  fetchNilai();
+}
+
+function exportNilaiCSV() {
+  const fk = document.getElementById("nilai-filter-kelas").value;
+  const list = fk ? siswaData.filter((s) => s.kelas === fk) : siswaData;
+  const rows = [["No", "Kelas", "Nama", "Tugas", "UH", "STS", "SAS", "Rata-rata"], ...list.map((s, i) => {
+    const n = nilaiMap[s.id] || { nilai_tugas: 0, nilai_uh: 0, nilai_sts: 0, nilai_sas: 0 };
+    const avg = ((Number(n.nilai_tugas) + Number(n.nilai_uh) + Number(n.nilai_sts) + Number(n.nilai_sas)) / 4).toFixed(1);
+    return [i + 1, s.kelas, s.nama_siswa, n.nilai_tugas, n.nilai_uh, n.nilai_sts, n.nilai_sas, avg];
+  })];
+  const csv = "\uFEFF" + rows.map((r) => r.join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+  a.download = "Leger_Nilai.csv";
+  a.click();
 }
