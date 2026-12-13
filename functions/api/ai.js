@@ -30,8 +30,8 @@ export async function onRequestPost(context) {
       instruksiKhusus = `
 Buatkan dokumen resmi **RINCIAN PEKAN EFEKTIF (RPE)** dengan spesifikasi:
 - Mata Pelajaran: ${mapel}
-- Fase / Kelas: ${fase \vert{}\vert{} "-"} / ${kelas || "-"}
-- Tahun Ajaran / Semester: ${tahunAjaran \vert{}\vert{} "2026/2027"} / Semester ${semester || "Ganjil"}
+- Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
+- Tahun Ajaran / Semester: ${tahunAjaran || "2026/2027"} / Semester ${semester || "Ganjil"}
 - Alokasi Waktu: ${jpPerMinggu || 2} JP per minggu
 - Jadwal Mengajar Guru: ${jadwalTeks || "Sesuai jadwal reguler"}
 - Referensi Kalender Pendidikan (Kaldik): ${kaldikTeks || "Gunakan kalender pendidikan standar Kemendikdasmen semester berjalan"}
@@ -52,7 +52,7 @@ ${referensiCP ? referensiCP.slice(0, 12000) : "Sesuaikan dengan ruang lingkup ma
       instruksiKhusus = `
 Buatkan dokumen "${jenis}" dengan rincian:
 - Mata Pelajaran: ${mapel}
-- Kelas / Fase: ${kelas \vert{}\vert{} ""} ${fase || ""}
+- Kelas / Fase: ${kelas || ""} ${fase || ""}
 - Topik / Materi Pokok: ${topik || "-"}
 - Catatan Tambahan: ${detail || "Sesuaikan dengan standar kurikulum terbaru"}
 ${referensiCP ? `\nWAJIB MENGACU PADA CP BERIKUT:\n"""\n${referensiCP.slice(0, 20000)}\n"""` : ""}`;
