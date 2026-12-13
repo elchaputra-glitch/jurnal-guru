@@ -1,5 +1,4 @@
 async function callGeminiWithFallback(apiKey, payload) {
-  // Urutan model: coba flash-lite dulu, jika padat otomatis pindah ke flash standar
   const models = ["gemini-3.5-flash-lite", "gemini-3.5-flash"];
   let lastError = "Server AI sedang sibuk.";
 
@@ -28,13 +27,12 @@ async function callGeminiWithFallback(apiKey, payload) {
         throw new Error(lastError);
       }
 
-      // Jeda 1,5 detik sebelum coba ulang atau pindah model cadangan
       await new Promise((r) => setTimeout(r, 1500));
     }
   }
 
   throw new Error(
-    "Server Gemini AI sedang sangat padat (high demand). Silakan tunggu 1-2 menit lalu klik proses ulang, atau gunakan tombol '+ Tambah TP' untuk input manual sementara."
+    "Server Gemini AI sedang padat sementara. Silakan tunggu 1 menit lalu klik Proses ulang."
   );
 }
 
@@ -60,6 +58,8 @@ export async function onRequestPost(context) {
       jadwalTeks,
       kaldikTeks,
       referensiCP,
+      daftarATP,
+      cakupanProta,
       topik,
       jumlahTP,
       detail,
@@ -153,7 +153,7 @@ Kembalikan array JSON berisi objek dengan properti: urutan, kode_tp, semester, e
     }
 
     // =========================================================================
-    // MODE 2: GENERATOR DOKUMEN HTML (RPE, PROTA/PROMES, RPP, LKPD, ASESMEN)
+    // MODE 2: GENERATOR DOKUMEN HTML (RPE, PROTA_PROMES, RPP, LKPD, ASESMEN)
     // =========================================================================
     let instruksiKhusus = "";
 
@@ -179,6 +179,33 @@ SUSUNAN WAJIB DOKUMEN RPE (DALAM TABEL HTML RAPI):
    - Jam Efektif untuk Materi Pokok = ... JP
 5. **Distribusi Alokasi Waktu Materi Berdasarkan CP**:
 ${referensiCP ? referensiCP.slice(0, 10000) : "Sesuaikan dengan ruang lingkup materi umum."}`;
+    } else if (jenis === "PROTA_PROMES") {
+      instruksiKhusus = `
+Buatkan dokumen resmi **PROGRAM TAHUNAN (PROTA) DAN PROGRAM SEMESTER (PROMES)** dengan spesifikasi:
+- Mata Pelajaran: ${mapel}
+- Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
+- Tahun Ajaran: ${tahunAjaran || "2026/2027"}
+- Alokasi Waktu: ${jpPerMinggu || 2} JP per minggu
+- Cakupan Dokumen Diminta: ${cakupanProta || "Prota + Promes Semester Ganjil & Genap"}
+- Referensi Kalender Pendidikan (Kaldik): ${kaldikTeks || "Gunakan kalender pendidikan standar Kemendikdasmen"}
+- Catatan Tambahan Guru: ${detail || "-"}
+
+DAFTAR TUJUAN PEMBELAJARAN (TP) DARI ATP YANG WAJIB DIPETAKAN:
+"""
+${daftarATP || "Turunkan dari CP berikut: " + (referensiCP || "").slice(0, 8000)}
+"""
+
+ATURAN PENYUSUNAN TABEL HTML PROTA & PROMES (SANGAT PENTING):
+1. **Bagian I: PROGRAM TAHUNAN (PROTA)**
+   - Buat tabel identitas singkat (Mapel, Fase/Kelas, Tahun Ajaran, JP/Minggu).
+   - Buat tabel Prota dengan kolom: No, Semester, Elemen, Kode & Tujuan Pembelajaran (TP), Lingkup Materi, Alokasi Waktu (JP). Hitung baris Total JP Semester Ganjil, Total JP Semester Genap, dan Total JP 1 Tahun.
+2. **Bagian II: PROGRAM SEMESTER (PROMES) — MATRIKS MINGGUAN**
+   - Buat tabel matriks horizontal untuk **Semester Ganjil (Juli – Desember)** dan **Semester Genap (Januari – Juni)** sesuai cakupan diminta.
+   - Struktur kolom tabel matriks Promes:
+     * Baris Header 1: No (rowspan=2), Kode & Tujuan Pembelajaran / Materi (rowspan=2), Jml JP (rowspan=2), lalu 6 nama bulan (masing-masing colspan=5 untuk Pekan 1–5).
+     * Baris Header 2: angka 1, 2, 3, 4, 5 di bawah masing-masing bulan.
+   - Distribusikan angka JP (misal: ${jpPerMinggu || 2}) secara berurutan pada pekan-pekan efektif sesuai total alokasi JP setiap TP.
+   - Untuk pekan tidak efektif (MPLS, STS, SAS/SAT, Libur Semester, Libur Hari Besar), beri style latar berwarna pada sel tersebut (misal: style="background-color:#fee2e2;text-align:center;font-weight:bold;") dan tulis kode singkatnya (MPLS / STS / SAS / LS / LHB), lalu sertakan daftar keterangan singkatan di bawah tabel.`;
     } else {
       instruksiKhusus = `
 Buatkan dokumen "${jenis}" dengan rincian:
@@ -193,12 +220,13 @@ ${referensiCP ? `\nWAJIB MENGACU PADA CP BERIKUT:\n"""\n${referensiCP.slice(0, 1
 ${instruksiKhusus}
 
 ATURAN FORMAT OUTPUT (SANGAT PENTING):
-1. Tulis langsung isi dokumen dalam format HTML bersih menggunakan tag <h3>, <p>, <ul>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>.
+1. Tulis langsung isi dokumen dalam format HTML bersih menggunakan tag <h3>, <h4>, <p>, <ul>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>.
 2. JANGAN gunakan tanda markdown seperti \`\`\`html atau ** atau #.
 3. Jangan membuat Kop Surat di bagian paling atas karena Kop Surat Gambar akan dipasang otomatis oleh sistem saat dicetak/diunduh ke Word. Mulai langsung dari judul dokumen.`;
 
     const data = await callGeminiWithFallback(apiKey, {
       contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { maxOutputTokens: 8192 },
     });
 
     let htmlResult = data.candidates?.[0]?.content?.parts?.[0]?.text || "<p>Tidak ada hasil.</p>";
