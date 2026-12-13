@@ -1,3 +1,43 @@
+async function callGeminiWithFallback(apiKey, payload) {
+  // Urutan model: coba flash-lite dulu, jika padat otomatis pindah ke flash standar
+  const models = ["gemini-3.5-flash-lite", "gemini-3.5-flash"];
+  let lastError = "Server AI sedang sibuk.";
+
+  for (const model of models) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await response.json();
+      if (response.ok) {
+        return data;
+      }
+
+      lastError = data.error?.message || lastError;
+      const isBusy =
+        response.status === 503 ||
+        response.status === 429 ||
+        /high demand|overloaded|unavailable|try again/i.test(lastError);
+
+      if (!isBusy) {
+        throw new Error(lastError);
+      }
+
+      // Jeda 1,5 detik sebelum coba ulang atau pindah model cadangan
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+
+  throw new Error(
+    "Server Gemini AI sedang sangat padat (high demand). Silakan tunggu 1-2 menit lalu klik proses ulang, atau gunakan tombol '+ Tambah TP' untuk input manual sementara."
+  );
+}
+
 export async function onRequestPost(context) {
   try {
     const apiKey = context.env.GEMINI_API_KEY;
@@ -50,7 +90,7 @@ Susun Alur Tujuan Pembelajaran (ATP) untuk:
 
 TEKS CAPAIAN PEMBELAJARAN (CP):
 """
-${referensiCP.slice(0, 18000)}
+${referensiCP.slice(0, 12000)}
 """
 
 ATURAN PENYUSUNAN ATP:
@@ -70,26 +110,14 @@ ATURAN PENYUSUNAN ATP:
 
 Kembalikan array JSON berisi objek dengan properti: urutan, kode_tp, semester, elemen, capaian_pembelajaran, level_solo, tujuan_pembelajaran, topik_materi, strategi_model, metode_pembelajaran, alokasi_jp.`;
 
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: promptATP }] }],
-            generationConfig: {
-              temperature: 0.35,
-              maxOutputTokens: 8192,
-              responseMimeType: "application/json",
-            },
-          }),
-        }
-      );
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error?.message || "Gagal menghubungi layanan Gemini AI.");
-      }
+      const data = await callGeminiWithFallback(apiKey, {
+        contents: [{ parts: [{ text: promptATP }] }],
+        generationConfig: {
+          temperature: 0.35,
+          maxOutputTokens: 8192,
+          responseMimeType: "application/json",
+        },
+      });
 
       let rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
       rawText = rawText.replace(/```json|```/gi, "").trim();
@@ -103,7 +131,7 @@ Kembalikan array JSON berisi objek dengan properti: urutan, kode_tp, semester, e
         if (firstBracket !== -1 && lastBracket !== -1) {
           parsed = JSON.parse(rawText.slice(firstBracket, lastBracket + 1));
         } else {
-          throw new Error("Respons AI tidak berbentuk JSON valid. Silakan coba kurangi Target Jumlah TP menjadi 6 atau 8 lalu klik Proses ulang.");
+          throw new Error("Respons AI tidak berbentuk JSON valid. Coba isi Target Jumlah TP dengan angka 6 atau 8 lalu klik Proses ulang.");
         }
       }
 
@@ -150,7 +178,7 @@ SUSUNAN WAJIB DOKUMEN RPE (DALAM TABEL HTML RAPI):
    - Cadangan / Remedial / Pengayaan = ... JP
    - Jam Efektif untuk Materi Pokok = ... JP
 5. **Distribusi Alokasi Waktu Materi Berdasarkan CP**:
-${referensiCP ? referensiCP.slice(0, 12000) : "Sesuaikan dengan ruang lingkup materi umum."}`;
+${referensiCP ? referensiCP.slice(0, 10000) : "Sesuaikan dengan ruang lingkup materi umum."}`;
     } else {
       instruksiKhusus = `
 Buatkan dokumen "${jenis}" dengan rincian:
@@ -158,7 +186,7 @@ Buatkan dokumen "${jenis}" dengan rincian:
 - Kelas / Fase: ${kelas || ""} ${fase || ""}
 - Topik / Materi Pokok: ${topik || "-"}
 - Catatan Tambahan: ${detail || "Sesuaikan dengan standar kurikulum terbaru"}
-${referensiCP ? `\nWAJIB MENGACU PADA CP BERIKUT:\n"""\n${referensiCP.slice(0, 20000)}\n"""` : ""}`;
+${referensiCP ? `\nWAJIB MENGACU PADA CP BERIKUT:\n"""\n${referensiCP.slice(0, 15000)}\n"""` : ""}`;
     }
 
     const prompt = `Anda adalah asisten administrasi dan kurikulum guru profesional di Indonesia (Kurikulum Nasional / Pembelajaran Mendalam).
@@ -169,21 +197,9 @@ ATURAN FORMAT OUTPUT (SANGAT PENTING):
 2. JANGAN gunakan tanda markdown seperti \`\`\`html atau ** atau #.
 3. Jangan membuat Kop Surat di bagian paling atas karena Kop Surat Gambar akan dipasang otomatis oleh sistem saat dicetak/diunduh ke Word. Mulai langsung dari judul dokumen.`;
 
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-        }),
-      }
-    );
-
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data.error?.message || "Gagal menghubungi layanan Gemini AI.");
-    }
+    const data = await callGeminiWithFallback(apiKey, {
+      contents: [{ parts: [{ text: prompt }] }],
+    });
 
     let htmlResult = data.candidates?.[0]?.content?.parts?.[0]?.text || "<p>Tidak ada hasil.</p>";
     htmlResult = htmlResult.replace(/```html|```/gi, "").trim();
