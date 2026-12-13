@@ -17,10 +17,11 @@
       #main-content { margin-left: 0 !important; padding: 0 !important; }
     }
     .doc-preview h3 { font-size: 1.05rem; font-weight: 700; margin: 1rem 0 0.5rem; text-transform: uppercase; color: #0f172a; }
-    .doc-preview p { margin-bottom: 0.5rem; font-size: 0.9rem; }
-    .doc-preview ul, .doc-preview ol { margin-left: 1.25rem; margin-bottom: 0.75rem; font-size: 0.9rem; list-style: disc; }
-    .doc-preview table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; font-size: 0.85rem; }
-    .doc-preview th, .doc-preview td { border: 1px solid #cbd5e1; padding: 0.5rem 0.65rem; text-align: left; vertical-align: top; }
+    .doc-preview h4 { font-size: 0.95rem; font-weight: 700; margin: 0.9rem 0 0.4rem; color: #065f46; }
+    .doc-preview p { margin-bottom: 0.5rem; font-size: 0.875rem; }
+    .doc-preview ul, .doc-preview ol { margin-left: 1.25rem; margin-bottom: 0.75rem; font-size: 0.875rem; list-style: disc; }
+    .doc-preview table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; font-size: 0.8rem; }
+    .doc-preview th, .doc-preview td { border: 1px solid #cbd5e1; padding: 0.4rem 0.55rem; text-align: left; vertical-align: top; }
     .doc-preview th { background-color: #f1f5f9; font-weight: 700; }
   </style>
 </head>
@@ -89,39 +90,42 @@
 
       <div class="flex-1 overflow-y-auto p-3 space-y-4">
         <div>
-          <p class="px-3 text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Perencanaan dan AI</p>
+          <div class="px-3 flex items-center justify-between mb-1.5">
+            <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Perencanaan dan AI</p>
+            <span id="sidebar-progress-badge" class="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">0/8</span>
+          </div>
           <div class="space-y-1">
             <button onclick="switchView('mapel')" id="nav-mapel" class="nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700">
-              <span class="w-5 h-5 rounded-md bg-emerald-600 text-white text-[11px] flex items-center justify-center font-bold">1</span>
-              <span>Mapel & Dokumen CP</span>
+              <span id="badge-step-1" class="step-badge w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold shrink-0">1</span>
+              <span class="truncate">Mapel & Dokumen CP</span>
             </button>
             <button onclick="switchView('jadwal')" id="nav-jadwal" class="nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50">
-              <span class="w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold">2</span>
-              <span>Dokumen Kaldik & Jadwal</span>
+              <span id="badge-step-2" class="step-badge w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold shrink-0">2</span>
+              <span class="truncate">Dokumen Kaldik & Jadwal</span>
             </button>
             <button onclick="switchView('rpe')" id="nav-rpe" class="nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50">
-              <span class="w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold">3</span>
-              <span>Rincian Pekan Efektif (RPE)</span>
+              <span id="badge-step-3" class="step-badge w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold shrink-0">3</span>
+              <span class="truncate">Rincian Pekan Efektif (RPE)</span>
             </button>
             <button onclick="switchView('atp')" id="nav-atp" class="nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50">
-              <span class="w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold">4</span>
-              <span>Alur Tujuan Pembelajaran (ATP)</span>
+              <span id="badge-step-4" class="step-badge w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold shrink-0">4</span>
+              <span class="truncate">Alur Tujuan Pembelajaran (ATP)</span>
             </button>
             <button onclick="switchView('protapromes')" id="nav-protapromes" class="nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50">
-              <span class="w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold">5</span>
-              <span>Prota & Promes</span>
+              <span id="badge-step-5" class="step-badge w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold shrink-0">5</span>
+              <span class="truncate">Prota & Promes</span>
             </button>
             <button onclick="switchView('rpp')" id="nav-rpp" class="nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50">
-              <span class="w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold">6</span>
-              <span>Modul Ajar / RPP</span>
+              <span id="badge-step-6" class="step-badge w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold shrink-0">6</span>
+              <span class="truncate">Modul Ajar / RPP</span>
             </button>
             <button onclick="switchView('lkpd')" id="nav-lkpd" class="nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50">
-              <span class="w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold">7</span>
-              <span>LKPD</span>
+              <span id="badge-step-7" class="step-badge w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold shrink-0">7</span>
+              <span class="truncate">LKPD</span>
             </button>
             <button onclick="switchView('asesmen')" id="nav-asesmen" class="nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-50">
-              <span class="w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold">8</span>
-              <span>Asesmen & Kisi-kisi</span>
+              <span id="badge-step-8" class="step-badge w-5 h-5 rounded-md bg-slate-200 text-slate-700 text-[11px] flex items-center justify-center font-bold shrink-0">8</span>
+              <span class="truncate">Asesmen & Kisi-kisi</span>
             </button>
           </div>
         </div>
@@ -183,7 +187,23 @@
         <span class="w-8"></span>
       </header>
 
-      <main class="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-6">
+      <main class="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5">
+
+        <!-- ================================================================= -->
+        <!-- PETA LANGKAH & PROGRES PERENCANAAN (TAHAP 1 -> TAHAP 8)           -->
+        <!-- ================================================================= -->
+        <div class="no-print bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+              <span class="text-xs font-bold text-slate-800">Peta Alur & Progres Perencanaan Kurikulum</span>
+            </div>
+            <span id="top-progress-text" class="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full">Progres: 0 / 8 Tahap Selesai</span>
+          </div>
+          <div id="top-stepper-bar" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+            <!-- Diisi otomatis oleh updateProgressTracker() -->
+          </div>
+        </div>
 
         <!-- ================================================================= -->
         <!-- SUBMENU 1: MATA PELAJARAN & DOKUMEN CP                            -->
@@ -193,7 +213,7 @@
             <div>
               <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-600">Tahap 1 • Perencanaan & AI</span>
               <h2 class="text-lg font-bold text-slate-900">1. Mata Pelajaran & Dokumen CP</h2>
-              <p class="text-xs text-slate-500">Kelola identitas mata pelajaran yang diampu beserta dokumen CP-nya sebagai dasar RPE, ATP, dan RPP.</p>
+              <p class="text-xs text-slate-500">Kelola identitas mata pelajaran yang diampu beserta dokumen CP-nya sebagai dasar RPE, ATP, dan Prota/Promes.</p>
             </div>
             <button onclick="openMapelModal()" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm shrink-0">
               <i data-lucide="plus" class="w-4 h-4"></i>
@@ -219,7 +239,6 @@
           </div>
 
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <!-- 2a. Kaldik -->
             <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
               <div class="flex items-center justify-between gap-2">
                 <h3 class="text-sm font-bold text-slate-900">2a. Kalender Pendidikan (Kaldik)</h3>
@@ -232,7 +251,7 @@
               <form id="kaldik-form" class="space-y-3">
                 <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">Nama Dokumen Kaldik</label>
-                  <input type="text" id="kaldik-nama" required placeholder="Contoh: Kaldik SMKN 1 Turen TA 2026/2027" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                  <input type="text" id="kaldik-nama" required placeholder="Contoh: Kaldik SMKN Tutur TA 2026/2027" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                 </div>
                 <div class="grid grid-cols-2 gap-3">
                   <div>
@@ -253,7 +272,7 @@
                   <input type="url" id="kaldik-link" required placeholder="https://drive.google.com/file/d/..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-slate-600 mb-1">Ekstrak Otomatis Isi File Kaldik (Opsional untuk AI RPE)</label>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Ekstrak Otomatis Isi File Kaldik (Opsional untuk AI RPE/Promes)</label>
                   <input type="file" id="kaldik-file" accept=".pdf,.docx,.txt" onchange="handleKaldikFileRead(event)" class="w-full text-xs text-slate-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-100 file:text-slate-700 file:font-semibold" />
                   <textarea id="kaldik-catatan" rows="2" placeholder="Ringkasan hari libur / ujian / pekan tidak efektif..." class="mt-2 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"></textarea>
                 </div>
@@ -266,7 +285,6 @@
               </div>
             </div>
 
-            <!-- 2b. Jadwal Mengajar Guru -->
             <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
               <h3 class="text-sm font-bold text-slate-900">2b. Jadwal Mengajar Guru</h3>
               <form id="jadwal-form" class="space-y-3">
@@ -380,10 +398,9 @@
           <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
             <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-600">Tahap 4 • Perencanaan & AI</span>
             <h2 class="text-lg font-bold text-slate-900">4. Alur Tujuan Pembelajaran (ATP)</h2>
-            <p class="text-xs text-slate-500">Analisis CP menjadi alur TP linier 1 fase (Kompetensi + Lingkup Materi) lengkap dengan diagram alur dan matriks tabel 7 kolom yang bebas diedit & ditambah manual.</p>
+            <p class="text-xs text-slate-500">Analisis CP menjadi alur TP linier 1 fase (Kompetensi + Lingkup Materi) lengkap dengan diagram alur tabel berpanah dan matriks 7 kolom.</p>
           </div>
 
-          <!-- Panel Kontrol & Generator AI ATP -->
           <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
             <form id="atp-form" class="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
               <div class="md:col-span-4">
@@ -398,7 +415,7 @@
               </div>
               <div class="md:col-span-3">
                 <label class="block text-xs font-semibold text-slate-600 mb-1">3. Target Jumlah TP (Opsional)</label>
-                <input type="number" id="atp-jumlah-tp" min="2" max="30" placeholder="Otomatis (6-12 TP)" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm" />
+                <input type="number" id="atp-jumlah-tp" min="2" max="30" placeholder="Otomatis (6-10 TP)" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm" />
               </div>
               <div class="md:col-span-8">
                 <label class="block text-xs font-semibold text-slate-600 mb-1">Catatan Khusus Guru (Opsional)</label>
@@ -416,7 +433,6 @@
               </div>
             </form>
 
-            <!-- Ringkasan JP & Tombol Download Word -->
             <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
               <div class="flex flex-wrap items-center gap-2 text-xs">
                 <span id="atp-stat-total" class="px-3 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold">Total: 0 TP (0 JP)</span>
@@ -430,16 +446,14 @@
             </div>
           </div>
 
-          <!-- BAGIAN I: DIAGRAM VISUAL ALUR TUJUAN PEMBELAJARAN (LINIER 1 FASE) -->
+          <!-- BAGIAN I: DIAGRAM TABEL ALUR TUJUAN PEMBELAJARAN DENGAN ANAK PANAH -->
           <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-            <div class="flex items-center justify-between">
-              <div>
-                <h3 class="text-sm font-bold text-slate-900">Bagian I: Visual Alur Tujuan Pembelajaran (Linier 1 Fase)</h3>
-                <p class="text-[11px] text-slate-500">Menampilkan urutan logis TP dari awal hingga akhir fase (sederhana → kompleks) tanpa cabang.</p>
-              </div>
+            <div>
+              <h3 class="text-sm font-bold text-slate-900">Bagian I: Diagram Alur Tujuan Pembelajaran (Tabel Alur Berpanah — Linier 1 Fase)</h3>
+              <p class="text-[11px] text-slate-500">Menampilkan urutan linier TP dari awal hingga akhir fase (Semester Ganjil → Semester Genap) tanpa cabang.</p>
             </div>
-            <div id="atp-flow-container" class="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200/80 min-h-[72px]">
-              <p class="text-xs text-slate-400">Pilih mata pelajaran untuk melihat diagram alur TP.</p>
+            <div id="atp-flow-container" class="overflow-x-auto">
+              <p class="text-xs text-slate-400 p-4 bg-slate-50 rounded-xl border border-slate-200">Pilih mata pelajaran untuk melihat diagram tabel alur TP.</p>
             </div>
           </div>
 
@@ -482,28 +496,85 @@
         </section>
 
         <!-- ================================================================= -->
-        <!-- SUBMENU 5–8: TAHAP LANJUTAN                                       -->
+        <!-- SUBMENU 5: PROGRAM TAHUNAN (PROTA) & PROGRAM SEMESTER (PROMES)    -->
         <!-- ================================================================= -->
-        <section id="view-protapromes" class="view-section hidden bg-white p-8 rounded-2xl border border-slate-200 text-center space-y-2">
-          <span class="px-3 py-1 rounded-full bg-amber-50 text-amber-700 text-xs font-bold">Tahap 5 (Berikutnya)</span>
-          <h2 class="text-lg font-bold text-slate-900">5. Program Tahunan (Prota) & Program Semester (Promes)</h2>
-          <p class="text-xs text-slate-500 max-w-lg mx-auto">Menu ini akan langsung menarik daftar TP & Alokasi JP yang sudah Bapak susun di Submenu 4 (ATP) serta pekan efektif dari Submenu 3 (RPE).</p>
+        <section id="view-protapromes" class="view-section hidden space-y-5">
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-600">Tahap 5 • Perencanaan & AI</span>
+            <h2 class="text-lg font-bold text-slate-900">5. Program Tahunan (Prota) & Program Semester (Promes)</h2>
+            <p class="text-xs text-slate-500">Menarik otomatis daftar TP & Alokasi JP dari Submenu 4 (ATP) serta acuan Kaldik/RPE untuk disusun menjadi Prota dan Matriks Promes Mingguan.</p>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <form id="protapromes-form" class="lg:col-span-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3.5 h-fit">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">1. Pilih Mata Pelajaran</label>
+                <select id="prota-mapel-id" onchange="onSelectProtaMapel()" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                  <option value="">-- Pilih Mata Pelajaran --</option>
+                </select>
+                <p id="prota-atp-status" class="mt-1.5 text-[11px] text-slate-500">Pilih mapel untuk mengecek data ATP & RPE.</p>
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">2. Cakupan Dokumen</label>
+                <select id="prota-cakupan" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                  <option value="Prota + Promes Semester Ganjil & Genap (1 Tahun)">Prota + Promes Ganjil & Genap (1 Tahun)</option>
+                  <option value="Hanya Program Tahunan (Prota)">Hanya Program Tahunan (Prota)</option>
+                  <option value="Program Semester (Promes) Semester Ganjil">Program Semester (Promes) Ganjil</option>
+                  <option value="Program Semester (Promes) Semester Genap">Program Semester (Promes) Genap</option>
+                </select>
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">3. Referensi Kaldik</label>
+                <select id="prota-kaldik-id" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white">
+                  <option value="">-- Otomatis / Kaldik Standar --</option>
+                </select>
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Catatan Pekan Tidak Efektif / Agenda Khusus</label>
+                <textarea id="prota-catatan" rows="2" placeholder="Contoh: Juli M2 MPLS, Okt M1 STS Ganjil, Des M2-M3 SAS Ganjil..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"></textarea>
+              </div>
+
+              <button type="submit" id="btn-generate-prota" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-sm">
+                <i data-lucide="sparkles" class="w-4 h-4"></i>
+                <span>Proses Prota & Promes</span>
+              </button>
+            </form>
+
+            <div class="lg:col-span-8 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <h3 class="text-sm font-bold text-slate-900">Pratinjau Dokumen Prota & Matriks Promes</h3>
+                <button onclick="downloadWordLandscape('prota-output', 'Prota_Promes')" id="btn-word-prota" disabled class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold">
+                  <i data-lucide="file-down" class="w-3.5 h-3.5"></i>
+                  <span>Download Word Lanskap (.doc)</span>
+                </button>
+              </div>
+              <div id="prota-output" class="doc-preview overflow-x-auto text-sm text-slate-600 min-h-[280px]">
+                <p class="text-slate-400 text-center py-12">Pilih mata pelajaran di panel kiri lalu klik <strong>Proses Prota & Promes</strong>.</p>
+              </div>
+            </div>
+          </div>
         </section>
 
+        <!-- ================================================================= -->
+        <!-- SUBMENU 6–8: TAHAP LANJUTAN                                       -->
+        <!-- ================================================================= -->
         <section id="view-rpp" class="view-section hidden bg-white p-8 rounded-2xl border border-slate-200 text-center space-y-2">
-          <span class="px-3 py-1 rounded-full bg-amber-50 text-amber-700 text-xs font-bold">Tahap 6</span>
+          <span class="px-3 py-1 rounded-full bg-amber-50 text-amber-700 text-xs font-bold">Tahap 6 (Berikutnya)</span>
           <h2 class="text-lg font-bold text-slate-900">6. Modul Ajar / RPP Pembelajaran Mendalam (8 DPL)</h2>
-          <p class="text-xs text-slate-500 max-w-lg mx-auto">Generator Modul Ajar lengkap sesuai instrumen supervisi & 8 Dimensi Profil Lulusan berdasarkan TP terpilih.</p>
+          <p class="text-xs text-slate-500 max-w-lg mx-auto">Generator Modul Ajar lengkap sesuai instrumen supervisi & 8 Dimensi Profil Lulusan berdasarkan TP terpilih dari ATP/Prosem.</p>
         </section>
 
         <section id="view-lkpd" class="view-section hidden bg-white p-8 rounded-2xl border border-slate-200 text-center space-y-2">
-          <span class="px-3 py-1 rounded-full bg-amber-50 text-amber-700 text-xs font-bold">Tahap 6</span>
+          <span class="px-3 py-1 rounded-full bg-amber-50 text-amber-700 text-xs font-bold">Tahap 7</span>
           <h2 class="text-lg font-bold text-slate-900">7. Lembar Kerja Peserta Didik (LKPD)</h2>
           <p class="text-xs text-slate-500 max-w-lg mx-auto">Menurunkan aktivitas Memahami, Mengaplikasi, dan Merefleksi dari Modul Ajar menjadi LKPD siap cetak.</p>
         </section>
 
         <section id="view-asesmen" class="view-section hidden bg-white p-8 rounded-2xl border border-slate-200 text-center space-y-2">
-          <span class="px-3 py-1 rounded-full bg-amber-50 text-amber-700 text-xs font-bold">Tahap 6</span>
+          <span class="px-3 py-1 rounded-full bg-amber-50 text-amber-700 text-xs font-bold">Tahap 8</span>
           <h2 class="text-lg font-bold text-slate-900">8. Asesmen Formatif, Sumatif & Kisi-kisi</h2>
           <p class="text-xs text-slate-500 max-w-lg mx-auto">Generator soal multi-bentuk, kisi-kisi, dan instrumen KKTP.</p>
         </section>
@@ -671,7 +742,7 @@
               </div>
               <div>
                 <label class="block text-xs font-semibold text-slate-600 mb-1">Nama Sekolah</label>
-                <input type="text" id="prof-sekolah" placeholder="SMK Negeri 1 ..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+                <input type="text" id="prof-sekolah" placeholder="SMK Negeri Tutur Pasuruan" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm" />
               </div>
               <div>
                 <label class="block text-xs font-semibold text-slate-600 mb-1">Alamat Sekolah</label>
