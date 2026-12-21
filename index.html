@@ -963,192 +963,134 @@
           </div>
         </section>
 
-        <!-- ===================================================================== -->
-<!-- SUBMENU 7: LKPD (DUKUNG SEMESTER & ALL TP + CATATAN TAMBAHAN)         -->
-<!-- ===================================================================== -->
-<div id="view-lkpd" class="view-section hidden space-y-5">
-  <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div>
-        <h2 class="text-lg font-bold text-slate-900">7. Lembar Kerja Peserta Didik (LKPD)</h2>
-        <p class="text-xs text-slate-500">Pilih semester terlebih dahulu, lalu gunakan <strong>All TP</strong> atau 1 TP spesifik sesuai ATP.</p>
-      </div>
-      <span class="px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-semibold">Format Pembelajaran Mendalam</span>
-    </div>
+        <!-- =============================================================== -->
+        <!-- VIEW 7: SUBMENU 7 — LKPD                                        -->
+        <!-- =============================================================== -->
+        <section id="view-lkpd" class="view-section hidden space-y-5">
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+            <div>
+              <h2 class="text-base font-bold text-slate-900">7. Generator LKPD (Turunan RPP)</h2>
+              <p class="text-xs text-slate-500">Buat Lembar Kerja Peserta Didik siap cetak langsung dari arsip RPP/Modul Ajar.</p>
+            </div>
+            <form id="lkpd-form" class="grid grid-cols-1 md:grid-cols-12 gap-3">
+              <div class="md:col-span-4">
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Mata Pelajaran</label>
+                <select id="lkpd-mapel-id" onchange="onLkpdMapelChange()" required class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none"></select>
+              </div>
+              <div class="md:col-span-4">
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Pilih Arsip RPP (Opsional)</label>
+                <select id="lkpd-rpp-id" onchange="onLkpdRppChange()" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none"></select>
+              </div>
+              <div class="md:col-span-4">
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">TP Terkait (Opsional)</label>
+                <select id="lkpd-tp-id" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none"></select>
+              </div>
+              <div class="md:col-span-6">
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Judul / Topik Aktivitas LKPD</label>
+                <input type="text" id="lkpd-topik" required placeholder="Contoh: LKPD Pertemuan 1 — Wawancara Interaksi Sosial" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none" />
+              </div>
+              <div class="md:col-span-2">
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">JP Pertemuan</label>
+                <input type="number" id="lkpd-jp-pertemuan" min="1" max="12" value="3" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none" />
+              </div>
+              <div class="md:col-span-4 flex items-end">
+                <button type="submit" id="btn-generate-lkpd" class="w-full h-[38px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-sm flex items-center justify-center gap-2">
+                  <i data-lucide="sparkles" class="w-4 h-4"></i> Buat LKPD
+                </button>
+              </div>
+              <div class="md:col-span-12">
+                <input type="text" id="lkpd-catatan" placeholder="Catatan tambahan: misal aktivitas kelompok 4 orang, sertakan tabel pengamatan lapangan..." class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none" />
+              </div>
+            </form>
+          </div>
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+            <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 class="text-sm font-bold text-slate-900">Hasil LKPD</h3>
+              <button id="btn-word-lkpd" disabled onclick="downloadDocWord('lkpd-output-container', 'LKPD', false)" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold">Download Word (.doc)</button>
+            </div>
+            <div id="lkpd-output-container" class="doc-preview min-h-[160px]"><p class="text-sm text-slate-400 text-center py-10">Belum ada LKPD.</p></div>
+          </div>
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-2">
+            <h3 class="text-sm font-bold text-slate-900">Arsip LKPD Tersimpan</h3>
+            <div id="lkpd-history-list" class="space-y-2"></div>
+          </div>
+        </section>
 
-    <form id="lkpd-form" class="grid grid-cols-1 md:grid-cols-12 gap-3">
-      <div class="md:col-span-4">
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Mata Pelajaran</label>
-        <select id="lkpd-mapel-id" onchange="onSelectLKPDMapel()" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white outline-none focus:ring-2 focus:ring-emerald-500">
-          <option value="">-- Pilih Mata Pelajaran --</option>
-        </select>
-      </div>
-
-      <div class="md:col-span-3">
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Pilih Semester</label>
-        <select id="lkpd-semester" onchange="onChangeLKPDSemester()" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white outline-none focus:ring-2 focus:ring-emerald-500">
-          <option value="Ganjil">Semester Ganjil</option>
-          <option value="Genap">Semester Genap</option>
-          <option value="Semua">Semua Semester (Ganjil &amp; Genap)</option>
-        </select>
-      </div>
-
-      <div class="md:col-span-5">
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Cakupan Tujuan Pembelajaran (TP)</label>
-        <select id="lkpd-tp-select" onchange="onChangeLKPDTP()" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white outline-none focus:ring-2 focus:ring-emerald-500">
-          <option value="ALL_TP">⭐ All TP — Semua TP pada Semester Terpilih</option>
-        </select>
-      </div>
-
-      <div id="lkpd-tp-preview" class="md:col-span-12 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
-        Pilih mata pelajaran dan semester untuk melihat daftar TP yang tercakup.
-      </div>
-
-      <div class="md:col-span-4">
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Estimasi Alokasi Waktu (Opsional)</label>
-        <input id="lkpd-alokasi" type="text" placeholder="Contoh: 2 Pertemuan (4 JP x 45 menit)" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-emerald-500" />
-      </div>
-
-      <div class="md:col-span-8">
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Catatan Tambahan untuk AI (Opsional)</label>
-        <textarea id="lkpd-catatan" rows="2" placeholder="Contoh: Fokus praktik pengamatan lapangan di kebun sekolah, kerja kelompok 4 siswa, gunakan alat sederhana..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-emerald-500"></textarea>
-      </div>
-
-      <div class="md:col-span-12 flex flex-wrap items-center gap-2 pt-1">
-        <button type="submit" id="btn-generate-lkpd" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-2 shadow-sm">
-          <i data-lucide="sparkles" class="w-4 h-4"></i>
-          <span>Proses LKPD Sekarang</span>
-        </button>
-        <button type="button" id="btn-word-lkpd" onclick="downloadWordFromElement('lkpd-output', 'LKPD')" disabled class="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-2">
-          <i data-lucide="file-down" class="w-4 h-4"></i>
-          <span>Download Word (.doc)</span>
-        </button>
-        <button type="button" id="btn-copy-lkpd" onclick="copyLKPDText()" disabled class="px-4 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-2">
-          <i data-lucide="copy" class="w-4 h-4"></i>
-          <span>Salin Isi LKPD</span>
-        </button>
-      </div>
-    </form>
-  </div>
-
-  <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-    <div id="lkpd-output" class="doc-preview overflow-x-auto">
-      <p class="text-slate-400 text-center py-12 text-xs">Belum ada LKPD yang diproses. Pilih mapel, semester, dan cakupan TP lalu klik <strong>Proses LKPD Sekarang</strong>.</p>
-    </div>
-  </div>
-</div>
-
-<!-- ===================================================================== -->
-<!-- SUBMENU 8: ASESMEN (KISI-KISI, KARTU SOAL & NASKAH EXAMVIEW)          -->
-<!-- ===================================================================== -->
-<div id="view-asesmen" class="view-section hidden space-y-5">
-  <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div>
-        <h2 class="text-lg font-bold text-slate-900">8. Asesmen (Kisi-Kisi, Kartu Soal &amp; Naskah ExamView)</h2>
-        <p class="text-xs text-slate-500">1 kali proses otomatis menghasilkan <strong>Kisi-Kisi</strong>, <strong>Kartu Soal</strong>, dan <strong>Naskah Soal</strong> berformat ExamView.</p>
-      </div>
-      <span class="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-semibold">Siap Convert ExamView</span>
-    </div>
-
-    <form id="asesmen-form" class="grid grid-cols-1 md:grid-cols-12 gap-3">
-      <div class="md:col-span-4">
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Mata Pelajaran</label>
-        <select id="asesmen-mapel-id" onchange="onSelectAsesmenMapel()" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white outline-none focus:ring-2 focus:ring-emerald-500">
-          <option value="">-- Pilih Mata Pelajaran --</option>
-        </select>
-      </div>
-
-      <div class="md:col-span-3">
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Pilih Semester</label>
-        <select id="asesmen-semester" onchange="onChangeAsesmenSemester()" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white outline-none focus:ring-2 focus:ring-emerald-500">
-          <option value="Ganjil">Semester Ganjil</option>
-          <option value="Genap">Semester Genap</option>
-          <option value="Semua">Semua Semester (Ganjil &amp; Genap)</option>
-        </select>
-      </div>
-
-      <div class="md:col-span-5">
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Cakupan Tujuan Pembelajaran (TP)</label>
-        <select id="asesmen-tp-select" onchange="onChangeAsesmenTP()" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white outline-none focus:ring-2 focus:ring-emerald-500">
-          <option value="ALL_TP">⭐ All TP — Semua TP pada Semester Terpilih</option>
-        </select>
-      </div>
-
-      <div id="asesmen-tp-preview" class="md:col-span-12 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
-        Pilih mata pelajaran dan semester untuk melihat daftar TP yang akan diujikan.
-      </div>
-
-      <div class="md:col-span-3">
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Jenis Asesmen</label>
-        <select id="asesmen-jenis" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white outline-none focus:ring-2 focus:ring-emerald-500">
-          <option value="Sumatif Akhir Semester (SAS)">Sumatif Akhir Semester (SAS)</option>
-          <option value="Sumatif Tengah Semester (STS)">Sumatif Tengah Semester (STS)</option>
-          <option value="Sumatif Lingkup Materi">Sumatif Lingkup Materi</option>
-          <option value="Asesmen Formatif">Asesmen Formatif</option>
-          <option value="Asesmen Diagnostik (Awal)">Asesmen Diagnostik (Awal)</option>
-        </select>
-      </div>
-
-      <div class="md:col-span-2">
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Jml Soal PG</label>
-        <input id="asesmen-jumlah-pg" type="number" min="0" max="40" value="10" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-emerald-500" />
-      </div>
-
-      <div class="md:col-span-2">
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Jml Uraian</label>
-        <input id="asesmen-jumlah-uraian" type="number" min="0" max="15" value="0" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-emerald-500" />
-      </div>
-
-      <div class="md:col-span-5">
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Level / Tingkat Kesulitan</label>
-        <select id="asesmen-kesulitan" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white outline-none focus:ring-2 focus:ring-emerald-500">
-          <option value="Proporsional (Mudah 30%, Sedang 50%, HOTS 20%)">Proporsional (30% Mudah, 50% Sedang, 20% HOTS)</option>
-          <option value="Fokus HOTS / Studi Kasus (C4–C6)">Fokus HOTS / Studi Kasus (C4–C6)</option>
-          <option value="Dasar & Menengah (C1–C3)">Dasar &amp; Menengah (C1–C3)</option>
-        </select>
-      </div>
-
-      <div class="md:col-span-12">
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Catatan Opsional / Perintah Khusus untuk AI</label>
-        <textarea id="asesmen-catatan" rows="2" placeholder="Contoh: Semua pilihan ganda 5 opsi (A–E) berbasis studi kasus pertanian, atau ubah jadi PG 4 opsi (A–D), atau campurkan soal Benar–Salah / uraian analisis..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-emerald-500"></textarea>
-        <p class="text-[11px] text-slate-400 mt-1">Tips: Untuk hasil paling stabil &amp; tidak terpotong, buat <strong>10–25 soal per proses</strong>. Format PG otomatis: <code>1. soal ... / A. ... / E. ... / ANS: X</code>.</p>
-      </div>
-
-      <div class="md:col-span-12 flex flex-wrap items-center gap-2 pt-1">
-        <button type="submit" id="btn-generate-asesmen" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-2 shadow-sm">
-          <i data-lucide="sparkles" class="w-4 h-4"></i>
-          <span>Generate Kisi-Kisi, Kartu &amp; Naskah Soal</span>
-        </button>
-        <button type="button" id="btn-word-asesmen" onclick="downloadAsesmenWord()" disabled class="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-2">
-          <i data-lucide="file-down" class="w-4 h-4"></i>
-          <span>Download Word Lengkap (.doc)</span>
-        </button>
-        <button type="button" id="btn-txt-examview" onclick="downloadAsesmenExamViewTxt()" disabled class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-2">
-          <i data-lucide="file-text" class="w-4 h-4"></i>
-          <span>Download .txt (ExamView)</span>
-        </button>
-        <button type="button" id="btn-copy-examview" onclick="copyAsesmenExamView()" disabled class="px-4 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-2">
-          <i data-lucide="copy" class="w-4 h-4"></i>
-          <span>Salin Naskah ExamView</span>
-        </button>
-      </div>
-    </form>
-  </div>
-
-  <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-    <div class="flex flex-wrap gap-1.5 border-b border-slate-200 pb-3">
-      <button type="button" id="asesmen-tab-all" onclick="switchAsesmenTab('all')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white">Semua Paket</button>
-      <button type="button" id="asesmen-tab-kisi" onclick="switchAsesmenTab('kisi')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200">1. Kisi-Kisi</button>
-      <button type="button" id="asesmen-tab-kartu" onclick="switchAsesmenTab('kartu')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200">2. Kartu Soal</button>
-      <button type="button" id="asesmen-tab-naskah" onclick="switchAsesmenTab('naskah')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200">3. Naskah Soal (ExamView)</button>
-    </div>
-
-    <div id="asesmen-output" class="doc-preview overflow-x-auto">
-      <p class="text-slate-400 text-center py-12 text-xs">Belum ada paket asesmen. Pilih mapel, semester, cakupan TP, lalu klik <strong>Generate Kisi-Kisi, Kartu &amp; Naskah Soal</strong>.</p>
-    </div>
-  </div>
-</div>
+        <!-- =============================================================== -->
+        <!-- VIEW 8: SUBMENU 8 — ASESMEN & KISI-KISI                         -->
+        <!-- =============================================================== -->
+        <section id="view-asesmen" class="view-section hidden space-y-5">
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+            <div>
+              <h2 class="text-base font-bold text-slate-900">8. Generator Asesmen, Kisi-kisi & KKTP</h2>
+              <p class="text-xs text-slate-500">Pilih bentuk tes (Tulis, Lisan, Projek, Praktik, Penugasan) dan pendekatan KKTP sesuai Panduan Pembelajaran & Asesmen.</p>
+            </div>
+            <form id="asesmen-form" class="grid grid-cols-1 md:grid-cols-12 gap-3">
+              <div class="md:col-span-4">
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Mata Pelajaran</label>
+                <select id="asesmen-mapel-id" onchange="onAsesmenMapelChange()" required class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none"></select>
+              </div>
+              <div class="md:col-span-5">
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">TP Acuan</label>
+                <select id="asesmen-tp-id" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none"></select>
+              </div>
+              <div class="md:col-span-3">
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Semester</label>
+                <select id="asesmen-semester" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none">
+                  <option value="Ganjil">Ganjil</option>
+                  <option value="Genap">Genap</option>
+                </select>
+              </div>
+              <div class="md:col-span-4">
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Bentuk Asesmen</label>
+                <select id="asesmen-bentuk" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none">
+                  <option value="Tes Tulis (Pilihan Ganda & Uraian)">Tes Tulis (Pilihan Ganda & Uraian)</option>
+                  <option value="Tes Tulis (Pilihan Ganda HOTS)">Tes Tulis (Pilihan Ganda HOTS)</option>
+                  <option value="Tes Tulis (Uraian / Studi Kasus)">Tes Tulis (Uraian / Studi Kasus)</option>
+                  <option value="Tes Lisan">Tes Lisan (Wawancara / Tanya Jawab)</option>
+                  <option value="Projek (PjBL)">Projek (Lembar Tugas & Rubrik Produk)</option>
+                  <option value="Praktik / Unjuk Kerja">Praktik / Unjuk Kerja</option>
+                  <option value="Penugasan & Portofolio">Penugasan & Portofolio</option>
+                </select>
+              </div>
+              <div class="md:col-span-4">
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Pendekatan KKTP</label>
+                <select id="asesmen-kktp" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white outline-none">
+                  <option value="Interval Nilai (0-100)">Interval Nilai (0–100) — Umum/Sumatif</option>
+                  <option value="Deskripsi Kriteria (Checklist Tercapai/Belum Tercapai)">Deskripsi Kriteria — Cepat/Formatif</option>
+                  <option value="Rubrik Bertingkat (Baru Berkembang - Mahir)">Rubrik Bertingkat — Projek/Produk</option>
+                  <option value="Persentase Ketercapaian Indikator">Persentase Ketercapaian Indikator</option>
+                </select>
+              </div>
+              <div class="md:col-span-2">
+                <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Jml Soal/Butir</label>
+                <input type="number" id="asesmen-jumlah" min="1" max="50" value="10" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none" />
+              </div>
+              <div class="md:col-span-2 flex items-end">
+                <button type="submit" id="btn-generate-asesmen" class="w-full h-[38px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-sm flex items-center justify-center gap-1.5">
+                  <i data-lucide="sparkles" class="w-4 h-4"></i> Buat Soal
+                </button>
+              </div>
+              <div class="md:col-span-6">
+                <input type="text" id="asesmen-topik" placeholder="Judul Asesmen (opsional): misal Sumatif Lingkup Materi 1" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none" />
+              </div>
+              <div class="md:col-span-6">
+                <input type="text" id="asesmen-catatan" placeholder="Catatan tambahan: misal 5 PG + 5 uraian kontekstual peternakan..." class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none" />
+              </div>
+            </form>
+          </div>
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+            <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 class="text-sm font-bold text-slate-900">Hasil Paket Asesmen & Kisi-kisi</h3>
+              <button id="btn-word-asesmen" disabled onclick="downloadDocWord('asesmen-output-container', 'Asesmen_KisiKisi', false)" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold">Download Word (.doc)</button>
+            </div>
+            <div id="asesmen-output-container" class="doc-preview min-h-[160px]"><p class="text-sm text-slate-400 text-center py-10">Belum ada paket asesmen.</p></div>
+          </div>
+          <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-2">
+            <h3 class="text-sm font-bold text-slate-900">Arsip Asesmen Tersimpan</h3>
+            <div id="asesmen-history-list" class="space-y-2"></div>
+          </div>
+        </section>
 
         <!-- =============================================================== -->
         <!-- VIEW 9: PELAKSANAAN — JURNAL MENGAJAR                           -->
