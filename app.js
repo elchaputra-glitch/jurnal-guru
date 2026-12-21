@@ -2939,3 +2939,499 @@ function exportHtmlAsWord(bodyHtml, filePrefix, landscape = false) {
     console.warn("Session check:", err);
   }
 })();
+
+// =========================================================================
+// TAHAP 7 GABUNGAN (3A + 3B + 3C): LKPD & ASESMEN (EXAMVIEW)
+// Cukup tempel 1 blok ini di bagian paling bawah app.js
+// =========================================================================
+let lkpdAtpList = [];
+let asesmenAtpList = [];
+let asesmenActiveTab = "all";
+let currentAsesmenBundle = {
+  fullHtml: "",
+  kisiHtml: "",
+  kartuHtml: "",
+  naskahHtml: "",
+  examviewTxt: "",
+};
+
+function populateTahap7Dropdowns() {
+  const list = typeof mapelList !== "undefined" && Array.isArray(mapelList) ? mapelList : [];
+  ["lkpd-mapel-id", "asesmen-mapel-id"].forEach((id) => {
+    const sel = document.getElementById(id);
+    if (!sel) return;
+    const prevVal = sel.value;
+    const options = list
+      .map((m) => {
+        const label = [m.nama_mapel || "-", m.kelas ? `Kelas ${m.kelas}` : "", m.fase ? `Fase ${m.fase}` : ""]
+          .filter(Boolean)
+          .join(" • ");
+        return `<option value="${escapeHTML(String(m.id))}">${escapeHTML(label)}</option>`;
+      })
+      .join("");
+    sel.innerHTML = `<option value="">-- Pilih Mata Pelajaran --</option>${options}`;
+    if (prevVal && list.some((m) => String(m.id) === String(prevVal))) {
+      sel.value = prevVal;
+    }
+  });
+}
+
+function getFilteredTPBySemester(list, semesterVal) {
+  if (!semesterVal || semesterVal === "Semua") return list;
+  const target = semesterVal.toLowerCase();
+  return list.filter((t) => String(t.semester || "Ganjil").toLowerCase() === target);
+}
+
+function buildTPOptionsHTML(filteredTPs, semesterVal) {
+  const totalJP = filteredTPs.reduce((s, x) => s + (Number(x.alokasi_jp) || 0), 0);
+  const semLabel = semesterVal === "Semua" ? "Ganjil & Genap" : `Semester ${semesterVal}`;
+  const allOption = filteredTPs.length
+    ? `<option value="ALL_TP">⭐ All TP — Semua TP ${escapeHTML(semLabel)} (${filteredTPs.length} TP • ${totalJP} JP)</option>`
+    : `<option value="ALL_TP">⭐ All TP — Otomatis dari CP (${escapeHTML(semLabel)})</option>`;
+  const items = filteredTPs
+    .map((t) => {
+      const judul = String(t.topik_materi || t.tujuan_pembelajaran || "-").slice(0, 75);
+      return `<option value="${escapeHTML(String(t.id))}">[${escapeHTML(t.kode_tp || "TP")}] ${escapeHTML(judul)} (${t.alokasi_jp || 0} JP)</option>`;
+    })
+    .join("");
+  return allOption + items;
+}
+
+function renderTPPreviewHTML(filteredTPs, selectedVal, semesterVal, extraInfo = "") {
+  const semLabel = semesterVal === "Semua" ? "Ganjil & Genap" : `Semester ${semesterVal}`;
+  if (!filteredTPs.length) {
+    return `<span class="text-amber-700 font-semibold">⚠ Belum ada TP di Submenu 4 untuk ${escapeHTML(semLabel)}.</span> Sistem akan menurunkan materi langsung dari dokumen CP Submenu 1.${extraInfo}`;
+  }
+  const chosen =
+    selectedVal === "ALL_TP"
+      ? filteredTPs
+      : filteredTPs.filter((t) => String(t.id) === String(selectedVal));
+  if (!chosen.length) return `Pilih TP pada dropdown di atas.${extraInfo}`;
+
+  const badges = chosen
+    .map((t) => `<span class="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold mr-1 mb-1">[${escapeHTML(t.kode_tp || "TP")}] ${escapeHTML(t.topik_materi || "-")}</span>`)
+    .join("");
+  return `<p class="font-semibold text-slate-700 mb-1">Cakupan aktif (${chosen.length} TP • ${escapeHTML(semLabel)}):</p><div>${badges}</div>${extraInfo}`;
+}
+
+// ---------- SUBMENU 7: LKPD ----------
+async function onSelectLKPDMapel() {
+  const mapelId = document.getElementById("lkpd-mapel-id")?.value;
+  if (!mapelId) {
+    lkpdAtpList = [];
+    const prev = document.getElementById("lkpd-tp-preview");
+    if (prev) prev.textContent = "Pilih mata pelajaran dan semester untuk melihat daftar TP.";
+    return;
+  }
+  const { data } = await supabaseClient
+    .from("atp_tp")
+    .select("*")
+    .eq("mapel_id", mapelId)
+    .order("urutan", { ascending: true });
+  lkpdAtpList = data || [];
+  onChangeLKPDSemester();
+
+  const docs = typeof dokumenList !== "undefined" && Array.isArray(dokumenList) ? dokumenList : [];
+  const savedDoc = docs.find((d) => String(d.mapel_id) === String(mapelId) && d.jenis_dokumen === "LKPD");
+  const out = document.getElementById("lkpd-output");
+  if (savedDoc) {
+    if (out) out.innerHTML = savedDoc.konten_html;
+    if (document.getElementById("btn-word-lkpd")) document.getElementById("btn-word-lkpd").disabled = false;
+    if (document.getElementById("btn-copy-lkpd")) document.getElementById("btn-copy-lkpd").disabled = false;
+  } else {
+    if (out) out.innerHTML = `<p class="text-slate-400 text-center py-12 text-xs">Belum ada LKPD tersimpan untuk mapel ini. Klik <strong>Proses LKPD Sekarang</strong>.</p>`;
+    if (document.getElementById("btn-word-lkpd")) document.getElementById("btn-word-lkpd").disabled = true;
+    if (document.getElementById("btn-copy-lkpd")) document.getElementById("btn-copy-lkpd").disabled = true;
+  }
+}
+
+function onChangeLKPDSemester() {
+  const sem = document.getElementById("lkpd-semester")?.value || "Ganjil";
+  const filtered = getFilteredTPBySemester(lkpdAtpList, sem);
+  const sel = document.getElementById("lkpd-tp-select");
+  if (sel) sel.innerHTML = buildTPOptionsHTML(filtered, sem);
+  onChangeLKPDTP();
+}
+
+function onChangeLKPDTP() {
+  const mapelId = document.getElementById("lkpd-mapel-id")?.value;
+  const sem = document.getElementById("lkpd-semester")?.value || "Ganjil";
+  const tpVal = document.getElementById("lkpd-tp-select")?.value || "ALL_TP";
+  const filtered = getFilteredTPBySemester(lkpdAtpList, sem);
+  const docs = typeof dokumenList !== "undefined" && Array.isArray(dokumenList) ? dokumenList : [];
+  const hasRPP = docs.some((d) => String(d.mapel_id) === String(mapelId) && d.jenis_dokumen === "RPP");
+  const infoRPP = hasRPP ? `<p class="text-[11px] text-emerald-700 mt-1">✓ RPP/PPM tersimpan ditemukan — otomatis dijadikan acuan keselarasan.</p>` : "";
+  const prev = document.getElementById("lkpd-tp-preview");
+  if (prev) prev.innerHTML = renderTPPreviewHTML(filtered, tpVal, sem, infoRPP);
+
+  const chosen = tpVal === "ALL_TP" ? filtered : filtered.filter((t) => String(t.id) === String(tpVal));
+  const totalJP = chosen.reduce((s, x) => s + (Number(x.alokasi_jp) || 0), 0);
+  const alokasiInput = document.getElementById("lkpd-alokasi");
+  if (alokasiInput && totalJP > 0 && !alokasiInput.value.trim()) {
+    alokasiInput.placeholder = `Otomatis: ${totalJP} JP (atau ketik manual)`;
+  }
+}
+
+document.getElementById("lkpd-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const mapelId = document.getElementById("lkpd-mapel-id").value;
+  const mapelObj = mapelList.find((m) => String(m.id) === String(mapelId));
+  if (!mapelObj) return showToast("Pilih mata pelajaran terlebih dahulu.", "error");
+
+  const semester = document.getElementById("lkpd-semester").value;
+  const tpVal = document.getElementById("lkpd-tp-select").value;
+  const filtered = getFilteredTPBySemester(lkpdAtpList, semester);
+  const chosenTPs = tpVal === "ALL_TP" ? filtered : filtered.filter((t) => String(t.id) === String(tpVal));
+  const docs = typeof dokumenList !== "undefined" && Array.isArray(dokumenList) ? dokumenList : [];
+  const rppDoc = docs.find((d) => String(d.mapel_id) === String(mapelId) && d.jenis_dokumen === "RPP");
+  const rppPlain = rppDoc ? rppDoc.konten_html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 3500) : "";
+  const totalJP = chosenTPs.reduce((s, x) => s + (Number(x.alokasi_jp) || 0), 0);
+  const alokasiWaktu = document.getElementById("lkpd-alokasi").value.trim() || (totalJP > 0 ? `${totalJP} JP` : "");
+
+  const btn = document.getElementById("btn-generate-lkpd");
+  btn.disabled = true;
+  btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Menyusun LKPD...</span>`;
+  if (window.lucide) lucide.createIcons();
+
+  try {
+    const res = await fetch("/api/ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jenis: "LKPD",
+        mapel: mapelObj.nama_mapel,
+        kelas: mapelObj.kelas,
+        fase: mapelObj.fase,
+        jpPerMinggu: mapelObj.jp_per_minggu,
+        semester,
+        tahunAjaran: mapelObj.tahun_ajaran,
+        cakupanTP: tpVal === "ALL_TP" ? "ALL_TP" : "SINGLE_TP",
+        daftarTP: chosenTPs.map((t) => ({
+          kode_tp: t.kode_tp,
+          semester: t.semester,
+          elemen: t.elemen,
+          tujuan_pembelajaran: t.tujuan_pembelajaran,
+          topik_materi: t.topik_materi,
+          alokasi_jp: t.alokasi_jp,
+        })),
+        alokasiWaktu,
+        referensiRPP: rppPlain,
+        referensiCP: mapelObj.isi_cp,
+        detail: document.getElementById("lkpd-catatan").value.trim(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Gagal menyusun LKPD.");
+
+    document.getElementById("lkpd-output").innerHTML = data.result;
+    document.getElementById("btn-word-lkpd").disabled = false;
+    document.getElementById("btn-copy-lkpd").disabled = false;
+
+    const labelCakupan = tpVal === "ALL_TP" ? `All TP (${semester})` : (chosenTPs[0]?.kode_tp || "TP");
+    await supabaseClient.from("dokumen_perangkat").insert([{
+      user_id: currentUser.id,
+      mapel_id: mapelId,
+      jenis_dokumen: "LKPD",
+      judul_dokumen: `LKPD ${mapelObj.nama_mapel} - ${labelCakupan}`,
+      konten_html: data.result,
+    }]);
+    await refreshPlanningProgress();
+    showToast("LKPD berhasil dibuat & disimpan!");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i><span>Proses LKPD Sekarang</span>`;
+    if (window.lucide) lucide.createIcons();
+  }
+});
+
+async function copyLKPDText() {
+  const txt = document.getElementById("lkpd-output")?.innerText?.trim();
+  if (!txt) return showToast("Belum ada isi LKPD untuk disalin.", "error");
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast("Isi LKPD disalin ke clipboard!");
+  } catch {
+    showToast("Gagal menyalin otomatis. Silakan blok teks & tekan Ctrl+C.", "error");
+  }
+}
+
+// ---------- SUBMENU 8: ASESMEN (KISI-KISI, KARTU SOAL & EXAMVIEW) ----------
+function hydrateAsesmenBundleFromHtml(fullHtml) {
+  const tmp = document.createElement("div");
+  tmp.innerHTML = fullHtml || "";
+  const kisiEl = tmp.querySelector(".asesmen-part-kisi");
+  const kartuEl = tmp.querySelector(".asesmen-part-kartu");
+  const naskahEl = tmp.querySelector(".asesmen-part-naskah");
+  const rawEl = tmp.querySelector(".examview-hidden-raw");
+
+  currentAsesmenBundle = {
+    fullHtml: fullHtml || "",
+    kisiHtml: kisiEl ? kisiEl.outerHTML : fullHtml || "",
+    kartuHtml: kartuEl ? kartuEl.outerHTML : "",
+    naskahHtml: naskahEl ? naskahEl.outerHTML : "",
+    examviewTxt: rawEl
+      ? rawEl.textContent.replace(/\r?\n/g, "\r\n").trim()
+      : naskahEl
+      ? naskahEl.innerText.trim()
+      : "",
+  };
+}
+
+function setAsesmenButtonsEnabled(enabled) {
+  ["btn-word-asesmen", "btn-txt-examview", "btn-copy-examview"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = !enabled;
+  });
+}
+
+function switchAsesmenTab(tab) {
+  asesmenActiveTab = tab;
+  ["all", "kisi", "kartu", "naskah"].forEach((t) => {
+    const btn = document.getElementById(`asesmen-tab-${t}`);
+    if (!btn) return;
+    btn.className = t === tab
+      ? "px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white"
+      : "px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200";
+  });
+
+  const out = document.getElementById("asesmen-output");
+  if (!out || !currentAsesmenBundle.fullHtml) return;
+
+  if (tab === "kisi") {
+    out.innerHTML = currentAsesmenBundle.kisiHtml;
+  } else if (tab === "kartu") {
+    out.innerHTML = currentAsesmenBundle.kartuHtml || "<p class='text-slate-400 text-xs p-4'>Kartu soal belum tersedia.</p>";
+  } else if (tab === "naskah") {
+    out.innerHTML = currentAsesmenBundle.naskahHtml || "<p class='text-slate-400 text-xs p-4'>Naskah soal belum tersedia.</p>";
+  } else {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = currentAsesmenBundle.fullHtml;
+    tmp.querySelectorAll(".examview-hidden-raw").forEach((el) => el.remove());
+    out.innerHTML = tmp.innerHTML;
+  }
+}
+
+async function onSelectAsesmenMapel() {
+  const mapelId = document.getElementById("asesmen-mapel-id")?.value;
+  if (!mapelId) {
+    asesmenAtpList = [];
+    const prev = document.getElementById("asesmen-tp-preview");
+    if (prev) prev.textContent = "Pilih mata pelajaran dan semester untuk melihat daftar TP.";
+    return;
+  }
+  const { data } = await supabaseClient
+    .from("atp_tp")
+    .select("*")
+    .eq("mapel_id", mapelId)
+    .order("urutan", { ascending: true });
+  asesmenAtpList = data || [];
+  onChangeAsesmenSemester();
+
+  const docs = typeof dokumenList !== "undefined" && Array.isArray(dokumenList) ? dokumenList : [];
+  const savedDoc = docs.find((d) => String(d.mapel_id) === String(mapelId) && d.jenis_dokumen === "ASESMEN");
+  if (savedDoc) {
+    hydrateAsesmenBundleFromHtml(savedDoc.konten_html);
+    switchAsesmenTab(asesmenActiveTab);
+    setAsesmenButtonsEnabled(true);
+  } else {
+    currentAsesmenBundle = { fullHtml: "", kisiHtml: "", kartuHtml: "", naskahHtml: "", examviewTxt: "" };
+    const out = document.getElementById("asesmen-output");
+    if (out) out.innerHTML = `<p class="text-slate-400 text-center py-12 text-xs">Belum ada asesmen tersimpan untuk mapel ini. Klik <strong>Generate Kisi-Kisi, Kartu & Naskah Soal</strong>.</p>`;
+    setAsesmenButtonsEnabled(false);
+  }
+}
+
+function onChangeAsesmenSemester() {
+  const sem = document.getElementById("asesmen-semester")?.value || "Ganjil";
+  const filtered = getFilteredTPBySemester(asesmenAtpList, sem);
+  const sel = document.getElementById("asesmen-tp-select");
+  if (sel) sel.innerHTML = buildTPOptionsHTML(filtered, sem);
+  onChangeAsesmenTP();
+}
+
+function onChangeAsesmenTP() {
+  const sem = document.getElementById("asesmen-semester")?.value || "Ganjil";
+  const tpVal = document.getElementById("asesmen-tp-select")?.value || "ALL_TP";
+  const filtered = getFilteredTPBySemester(asesmenAtpList, sem);
+  const prev = document.getElementById("asesmen-tp-preview");
+  if (prev) prev.innerHTML = renderTPPreviewHTML(filtered, tpVal, sem);
+}
+
+document.getElementById("asesmen-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const mapelId = document.getElementById("asesmen-mapel-id").value;
+  const mapelObj = mapelList.find((m) => String(m.id) === String(mapelId));
+  if (!mapelObj) return showToast("Pilih mata pelajaran terlebih dahulu.", "error");
+
+  const semester = document.getElementById("asesmen-semester").value;
+  const tpVal = document.getElementById("asesmen-tp-select").value;
+  const filtered = getFilteredTPBySemester(asesmenAtpList, semester);
+  const chosenTPs = tpVal === "ALL_TP" ? filtered : filtered.filter((t) => String(t.id) === String(tpVal));
+  const jenisAsesmen = document.getElementById("asesmen-jenis").value;
+  const pgRaw = document.getElementById("asesmen-jumlah-pg").value;
+  const uraianRaw = document.getElementById("asesmen-jumlah-uraian").value;
+  const jumlahPG = pgRaw === "" ? 0 : Math.max(0, Number(pgRaw) || 0);
+  const jumlahUraian = uraianRaw === "" ? 0 : Math.max(0, Number(uraianRaw) || 0);
+  const detail = document.getElementById("asesmen-catatan").value.trim();
+
+  if (jumlahPG === 0 && jumlahUraian === 0 && !detail) {
+    return showToast("Isi jumlah soal PG/Uraian atau tuliskan jenis soal pada Catatan Opsional.", "error");
+  }
+
+  const btn = document.getElementById("btn-generate-asesmen");
+  btn.disabled = true;
+  btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Menyusun Paket Asesmen...</span>`;
+  if (window.lucide) lucide.createIcons();
+
+  try {
+    const res = await fetch("/api/ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jenis: "ASESMEN",
+        mapel: mapelObj.nama_mapel,
+        kelas: mapelObj.kelas,
+        fase: mapelObj.fase,
+        semester,
+        tahunAjaran: mapelObj.tahun_ajaran,
+        jenisAsesmen,
+        jumlahPG,
+        jumlahUraian,
+        tingkatKesulitan: document.getElementById("asesmen-kesulitan").value,
+        cakupanTP: tpVal === "ALL_TP" ? "ALL_TP" : "SINGLE_TP",
+        daftarTP: chosenTPs.map((t) => ({
+          kode_tp: t.kode_tp,
+          semester: t.semester,
+          elemen: t.elemen,
+          tujuan_pembelajaran: t.tujuan_pembelajaran,
+          topik_materi: t.topik_materi,
+          alokasi_jp: t.alokasi_jp,
+        })),
+        referensiCP: mapelObj.isi_cp,
+        detail,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Gagal menyusun asesmen.");
+
+    currentAsesmenBundle = {
+      fullHtml: data.result,
+      kisiHtml: data.kisi_html || "",
+      kartuHtml: data.kartu_html || "",
+      naskahHtml: data.naskah_html || "",
+      examviewTxt: data.examview_txt || "",
+    };
+
+    switchAsesmenTab("all");
+    setAsesmenButtonsEnabled(true);
+
+    const labelCakupan = tpVal === "ALL_TP" ? `All TP (${semester})` : (chosenTPs[0]?.kode_tp || "TP");
+    await supabaseClient.from("dokumen_perangkat").insert([{
+      user_id: currentUser.id,
+      mapel_id: mapelId,
+      jenis_dokumen: "ASESMEN",
+      judul_dokumen: `Asesmen ${jenisAsesmen} ${mapelObj.nama_mapel} - ${labelCakupan}`,
+      konten_html: data.result,
+    }]);
+    await refreshPlanningProgress();
+    showToast(`Berhasil menyusun ${data.total_soal || ""} soal (Kisi-Kisi, Kartu & Naskah ExamView)!`);
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i><span>Generate Kisi-Kisi, Kartu &amp; Naskah Soal</span>`;
+    if (window.lucide) lucide.createIcons();
+  }
+});
+
+async function copyAsesmenExamView() {
+  if (!currentAsesmenBundle.examviewTxt) {
+    return showToast("Belum ada naskah soal untuk disalin.", "error");
+  }
+  try {
+    await navigator.clipboard.writeText(currentAsesmenBundle.examviewTxt);
+    showToast("Naskah soal format ExamView berhasil disalin!");
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = currentAsesmenBundle.examviewTxt;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+    showToast("Naskah soal format ExamView berhasil disalin!");
+  }
+}
+
+function downloadAsesmenExamViewTxt() {
+  if (!currentAsesmenBundle.examviewTxt) {
+    return showToast("Belum ada naskah soal untuk diunduh.", "error");
+  }
+  const mapelId = document.getElementById("asesmen-mapel-id")?.value;
+  const mapelObj = mapelList.find((m) => String(m.id) === String(mapelId));
+  const sem = document.getElementById("asesmen-semester")?.value || "Ganjil";
+  const safeName = (mapelObj?.nama_mapel || "Asesmen").replace(/\s+/g, "_");
+  const blob = new Blob([currentAsesmenBundle.examviewTxt], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `Naskah_ExamView_${safeName}_${sem}.txt`;
+  a.click();
+}
+
+function downloadAsesmenWord() {
+  if (!currentAsesmenBundle.fullHtml) {
+    return showToast("Belum ada paket asesmen untuk diunduh.", "error");
+  }
+  const tmp = document.createElement("div");
+  tmp.innerHTML = currentAsesmenBundle.fullHtml;
+  tmp.querySelectorAll(".examview-hidden-raw").forEach((el) => el.remove());
+
+  const mapelId = document.getElementById("asesmen-mapel-id")?.value;
+  const mapelObj = mapelList.find((m) => String(m.id) === String(mapelId));
+  const safeName = (mapelObj?.nama_mapel || "Asesmen").replace(/\s+/g, "_");
+
+  const fullHtml = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
+    <head><meta charset='utf-8'><style>
+      @page { size: A4 portrait; margin: 1.5cm; }
+      body{font-family:'Times New Roman',serif;font-size:10.5pt;line-height:1.35}
+      table{width:100%;border-collapse:collapse;margin:8px 0}
+      th,td{border:1px solid #000;padding:4px 5px;vertical-align:top;font-size:9pt}
+      th{background:#e2e8f0;font-weight:bold}
+    </style></head>
+    <body>${buildKopHTML()}${tmp.innerHTML}${buildSignatureHTML()}</body></html>`;
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob(["\ufeff", fullHtml], { type: "application/msword" }));
+  link.download = `Asesmen_Lengkap_${safeName}.doc`;
+  link.click();
+}
+
+// ---------- PENGHUBUNG OTOMATIS KE syncMapelDropdowns & switchView (3A + 3B) ----------
+if (typeof window.syncMapelDropdowns === "function") {
+  const _origSyncMapelDropdowns = window.syncMapelDropdowns;
+  window.syncMapelDropdowns = function (...args) {
+    const res = _origSyncMapelDropdowns.apply(this, args);
+    populateTahap7Dropdowns();
+    if (document.getElementById("lkpd-mapel-id")?.value) onSelectLKPDMapel();
+    if (document.getElementById("asesmen-mapel-id")?.value) onSelectAsesmenMapel();
+    return res;
+  };
+}
+
+if (typeof window.switchView === "function") {
+  const _origSwitchView = window.switchView;
+  window.switchView = function (viewName, ...args) {
+    const res = _origSwitchView.apply(this, [viewName, ...args]);
+    if (viewName === "lkpd") {
+      populateTahap7Dropdowns();
+      if (document.getElementById("lkpd-mapel-id")?.value) onSelectLKPDMapel();
+    }
+    if (viewName === "asesmen") {
+      populateTahap7Dropdowns();
+      if (document.getElementById("asesmen-mapel-id")?.value) onSelectAsesmenMapel();
+    }
+    return res;
+  };
+}
+
+populateTahap7Dropdowns();
