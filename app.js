@@ -682,6 +682,150 @@ document.getElementById("rpe-form").addEventListener("submit", async (e) => {
 // =========================================================================
 // [MENU 5] TAHAP 5 — PROTA & PROMES 1 TAHUN (ENGINE DETERMINISTIK PRESISI)
 // =========================================================================
+/**
+ * Mengambil JP per minggu aktif murni dari input pengajar
+ * (prioritas: total jadwal_guru untuk mapel tsb -> kolom jp_per_minggu di mata_pelajaran).
+ * Tidak mengasumsikan angka tetap (mis. 6 JP).
+ */
+function ambilJPPerMingguGuru(mapelObj, daftarJadwalMapel = []) {
+  const jpJadwal = Array.isArray(daftarJadwalMapel)
+    ? daftarJadwalMapel.reduce((sum, item) => sum + (Number(item.jumlah_jp) || 0), 0)
+    : 0;
+  if (jpJadwal > 0) return jpJadwal;
+
+  const jpMapel = Number(mapelObj?.jp_per_minggu) || 0;
+  return jpMapel > 0 ? jpMapel : 0;
+}
+
+/**
+ * Menyeimbangkan alokasi JP daftar TP per semester agar PAS dengan Kapasitas KBM.
+ * - Kelebihan JP (total < kapasitas): tambah JP tiap TP merata kelipatan jpInputGuru.
+ * - Kekurangan JP (total > kapasitas): pangkas TP terbesar dulu (sisakan min 1 pertemuan),
+ *   lalu keluarkan TP paling akhir jika kapasitas tetap tidak cukup agar KBM tidak berat.
+ */
+function paskanAlokasiTPKeKapasitas(daftarTP, kapasitasJP, jpInputGuru) {
+  const step = Number(jpInputGuru);
+  if (!Number.isFinite(step) || step <= 0) {
+    return {
+      error: "Jumlah JP per minggu belum diisi. Lengkapi dulu di Submenu 1 (Mapel) atau Submenu 2b (Jadwal Guru).",
+      tpAktif: [],
+      tpDikeluarkan: [],
+      totalAwal: 0,
+      totalAkhir: 0,
+      selisihAwal: 0,
+      selisihAkhir: 0,
+    };
+  }
+
+  const target = Math.max(0, Number(kapasitasJP) || 0);
+  const rawList = Array.isArray(daftarTP) ? daftarTP : [];
+  const totalAwal = rawList.reduce((acc, tp) => acc + (Number(tp.alokasi_jp) || 0), 0);
+
+  const aktif = rawList.map((tp, idx) => {
+    const nilaiAwal = Number(tp.alokasi_jp) || 0;
+    return {
+      ...tp,
+      _urutanAsli: idx,
+      alokasi_jp_awal: nilaiAwal,
+      alokasi_jp: nilaiAwal > 0 ? nilaiAwal : step,
+      catatan_penyesuaian: "",
+    };
+  });
+
+  const dikeluarkan = [];
+  if (!aktif.length || target === 0) {
+    return {
+      error: null,
+      tpAktif: aktif,
+      tpDikeluarkan: dikeluarkan,
+      totalAwal,
+      totalAkhir: 0,
+      selisihAwal: target - totalAwal,
+      selisihAkhir: target,
+    };
+  }
+
+  let total = aktif.reduce((acc, tp) => acc + tp.alokasi_jp, 0);
+
+  // KASUS 1: KELEBIHAN JP -> Tambah JP tiap TP merata per kelipatan input guru
+  if (total < target) {
+    let sisa = target - total;
+    while (sisa >= step) {
+      let idxPilih = 0;
+      for (let i = 1; i < aktif.length; i++) {
+        // Prioritaskan TP ber-JP terkecil; jika seri, pilih TP lebih akhir (aplikasi/proyek)
+        if (aktif[i].alokasi_jp <= aktif[idxPilih].alokasi_jp) {
+          idxPilih = i;
+        }
+      }
+      aktif[idxPilih].alokasi_jp += step;
+      total += step;
+      sisa -= step;
+    }
+    if (sisa > 0) {
+      let idxSisa = 0;
+      for (let i = 1; i < aktif.length; i++) {
+        if (aktif[i].alokasi_jp <= aktif[idxSisa].alokasi_jp) {
+          idxSisa = i;
+        }
+      }
+      aktif[idxSisa].alokasi_jp += sisa;
+      total += sisa;
+    }
+  }
+  // KASUS 2: KEKURANGAN JP -> Kurangi JP dari TP terbesar dulu, lalu kurangi TP bila masih kurang
+  else if (total > target) {
+    let kurang = total - target;
+
+    // 2a. Pangkas TP terbesar (sisakan minimal 1 pertemuan = step JP)
+    while (kurang > 0) {
+      let idxMax = -1;
+      for (let i = 0; i < aktif.length; i++) {
+        if (aktif[i].alokasi_jp > step) {
+          if (idxMax === -1 || aktif[i].alokasi_jp >= aktif[idxMax].alokasi_jp) {
+            idxMax = i;
+          }
+        }
+      }
+      if (idxMax === -1) break;
+      const potong = Math.min(step, aktif[idxMax].alokasi_jp - step, kurang);
+      aktif[idxMax].alokasi_jp -= potong;
+      total -= potong;
+      kurang -= potong;
+    }
+
+    // 2b. Jika semua TP sudah 1 pertemuan namun masih kurang, keluarkan TP paling akhir
+    while (kurang > 0 && aktif.length > 0) {
+      const lepas = aktif.pop();
+      lepas.catatan_penyesuaian = `Dikurangi/digeser (${lepas.alokasi_jp_awal} JP awal) karena kapasitas KBM tidak mencukupi.`;
+      dikeluarkan.unshift(lepas);
+      total -= lepas.alokasi_jp;
+      kurang = total - target;
+    }
+
+    // Ratakan jika ada selisih kecil akibat kapasitas bukan kelipatan step
+    if (total < target && aktif.length > 0) {
+      aktif[aktif.length - 1].alokasi_jp += target - total;
+      total = target;
+    }
+  }
+
+  aktif.forEach((tp) => {
+    const delta = tp.alokasi_jp - tp.alokasi_jp_awal;
+    if (delta > 0) tp.catatan_penyesuaian = `+${delta} JP (awal ${tp.alokasi_jp_awal} JP)`;
+    else if (delta < 0) tp.catatan_penyesuaian = `${delta} JP (awal ${tp.alokasi_jp_awal} JP)`;
+  });
+
+  return {
+    error: null,
+    tpAktif: aktif,
+    tpDikeluarkan: dikeluarkan,
+    totalAwal,
+    totalAkhir: total,
+    selisihAwal: target - totalAwal,
+    selisihAkhir: target - total,
+  };
+}
 function renderPromesBrushBar() {
   document.getElementById("prota-brush-bar").innerHTML = KODE_KEGIATAN.map((k) => {
     const isAct = activeBrush === k.kode;
