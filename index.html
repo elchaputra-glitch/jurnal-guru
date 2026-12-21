@@ -37,7 +37,20 @@
   </style>
 </head>
 <body class="bg-slate-50 text-slate-800 antialiased">
-
+<!-- GATE MENUNGGU APPROVAL ADMIN -->
+  <section id="pending-section" class="hidden min-h-screen flex items-center justify-center p-4 bg-slate-50">
+    <div class="w-full max-w-md bg-white rounded-2xl shadow-xl border border-amber-200 p-7 text-center space-y-4">
+      <div class="w-12 h-12 mx-auto rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center font-bold text-lg">!</div>
+      <h2 class="text-lg font-bold text-slate-900">Akun Menunggu Persetujuan Admin</h2>
+      <p id="pending-status-msg" class="text-xs text-slate-600 leading-relaxed">
+        Pendaftaran manual Anda sudah tercatat. Hubungi admin untuk mengaktifkan akses masuk.
+      </p>
+      <div class="flex gap-2 justify-center pt-2">
+        <button onclick="checkAccessAgain()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">Cek Status Lagi</button>
+        <button onclick="handleLogout()" class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-semibold">Keluar</button>
+      </div>
+    </div>
+  </section>
   <!-- TOAST NOTIFIKASI -->
   <div id="toast" class="hidden fixed bottom-5 right-5 z-[100] max-w-sm px-4 py-3 rounded-xl shadow-xl text-white text-sm font-medium flex items-center gap-2 transition-all"></div>
 
