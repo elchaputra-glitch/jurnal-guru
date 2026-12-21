@@ -9,6 +9,142 @@ const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
+let userAccess = null;
+let adminUsersList = [];
+
+async function enforceUserAccessAndInit() {
+  const { data, error } = await supabaseClient.rpc("record_login_and_get_access");
+  if (error) {
+    showToast("Gagal memeriksa status akses: " + error.message, "error");
+    return;
+  }
+  const row = Array.isArray(data) ? data[0] : data;
+  userAccess = row || { role: "user", status: "pending" };
+
+  if (userAccess.status !== "approved") {
+    document.getElementById("auth-section").classList.add("hidden");
+    document.getElementById("app-section").classList.add("hidden");
+    document.getElementById("pending-section").classList.remove("hidden");
+    document.getElementById("pending-status-msg").textContent =
+      `Akun ${userAccess.email} berstatus "${userAccess.status.toUpperCase()}". ${userAccess.note || "Menunggu persetujuan admin."}`;
+    return;
+  }
+
+  document.getElementById("pending-section").classList.add("hidden");
+  await initApp();
+
+  const navAdmin = document.getElementById("nav-admin-users");
+  if (userAccess.role === "admin") {
+    navAdmin.classList.remove("hidden");
+    await loadAdminUsers();
+  } else {
+    navAdmin.classList.add("hidden");
+  }
+}
+
+async function checkAccessAgain() {
+  await enforceUserAccessAndInit();
+}
+
+async function getAccessToken() {
+  const { data } = await supabaseClient.auth.getSession();
+  return data?.session?.access_token || "";
+}
+
+async function loadAdminUsers() {
+  const token = await getAccessToken();
+  const res = await fetch("/api/admin-users", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(data.error || "Gagal memuat daftar user.", "error");
+  adminUsersList = data.users || [];
+
+  const pendingCount = adminUsersList.filter((u) => u.status === "pending").length;
+  const badge = document.getElementById("badge-pending-users");
+  if (badge) {
+    badge.textContent = pendingCount;
+    badge.classList.toggle("hidden", pendingCount === 0);
+  }
+  renderAdminUsersTable();
+}
+
+function renderAdminUsersTable() {
+  const filter = document.getElementById("admin-filter-status")?.value || "";
+  const list = filter ? adminUsersList.filter((u) => u.status === filter) : adminUsersList;
+  const tbody = document.getElementById("admin-users-tbody");
+  if (!tbody) return;
+
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="py-8 text-center text-slate-400">Tidak ada user pada filter ini.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = list
+    .map((u) => {
+      const isSelf = u.user_id === currentUser?.id;
+      const lastLogin = u.last_login_at ? new Date(u.last_login_at).toLocaleString("id-ID") : "-";
+      const statusBadge =
+        u.status === "approved"
+          ? "bg-emerald-100 text-emerald-800"
+          : u.status === "pending"
+          ? "bg-amber-100 text-amber-800"
+          : "bg-rose-100 text-rose-800";
+
+      return `
+      <tr class="hover:bg-slate-50">
+        <td class="py-2.5 px-3">
+          <div class="font-bold text-slate-900">${escapeHTML(u.nama_lengkap || "-")}</div>
+          <div class="text-[11px] text-slate-500">${escapeHTML(u.email)}</div>
+        </td>
+        <td class="py-2.5 px-3">
+          <select onchange="adminUpdateUser('${u.user_id}', { role: this.value })" ${isSelf ? "disabled" : ""} class="px-2 py-1 rounded border border-slate-300 text-xs bg-white">
+            <option value="user" ${u.role === "user" ? "selected" : ""}>user</option>
+            <option value="admin" ${u.role === "admin" ? "selected" : ""}>admin</option>
+          </select>
+        </td>
+        <td class="py-2.5 px-3">
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${statusBadge}">${escapeHTML(u.status)}</span>
+        </td>
+        <td class="py-2.5 px-3 text-center font-semibold">${u.login_count || 0}×</td>
+        <td class="py-2.5 px-3 text-[11px] text-slate-600">${escapeHTML(lastLogin)}</td>
+        <td class="py-2.5 px-3 text-center whitespace-nowrap space-x-1">
+          ${u.status !== "approved" ? `<button onclick="adminUpdateUser('${u.user_id}', { status: 'approved' })" class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold">Approve</button>` : ""}
+          ${u.status === "approved" && !isSelf ? `<button onclick="adminUpdateUser('${u.user_id}', { status: 'suspended' })" class="px-2 py-1 rounded bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold">Suspend</button>` : ""}
+          ${u.status === "pending" ? `<button onclick="adminUpdateUser('${u.user_id}', { status: 'rejected' })" class="px-2 py-1 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 text-[11px] font-bold">Tolak</button>` : ""}
+          ${!isSelf ? `<button onclick="adminDeleteUser('${u.user_id}', '${escapeHTML(u.email)}')" class="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold">Hapus</button>` : ""}
+        </td>
+      </tr>`;
+    })
+    .join("");
+}
+
+async function adminUpdateUser(userId, patch) {
+  const token = await getAccessToken();
+  const res = await fetch("/api/admin-users", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "update", userId, ...patch }),
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(data.error || "Gagal memperbarui user.", "error");
+  showToast("Status/role user diperbarui.");
+  await loadAdminUsers();
+}
+
+async function adminDeleteUser(userId, email) {
+  if (!confirm(`Hapus permanen user "${email}" beserta akun auth-nya?`)) return;
+  const token = await getAccessToken();
+  const res = await fetch("/api/admin-users", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "delete", userId }),
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast(data.error || "Gagal menghapus user.", "error");
+  showToast(`User ${email} dihapus.`);
+  await loadAdminUsers();
+}
 // Konfigurasi PDF.js worker
 if (window.pdfjsLib) {
   window.pdfjsLib.GlobalWorkerOptions.workerSrc =
