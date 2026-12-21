@@ -1,5 +1,5 @@
 // =========================================================================
-// HELPER KEAMANAN & FORMATTER TEMPLATE TERKUNCI (PPM M5.LK2)
+// HELPER KEAMANAN, JSON PARSER & FALLBACK GEMINI (GRATIS)
 // =========================================================================
 function esc(val) {
   return String(val ?? "")
@@ -56,6 +56,53 @@ function renderCheckbox(selectedNormalized, keyword, label) {
   return `<span style="font-size:13px;">${box}</span> ${checked ? `<strong>${label}</strong>` : label}`;
 }
 
+function extractJson(raw, openChar = "{", closeChar = "}") {
+  const cleaned = String(raw || "").replace(/```json|```/gi, "").trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf(openChar);
+    const end = cleaned.lastIndexOf(closeChar);
+    if (start === -1 || end === -1 || end < start) {
+      throw new Error("Respons AI belum terbaca sebagai format terstruktur. Silakan coba proses ulang.");
+    }
+    return JSON.parse(cleaned.slice(start, end + 1));
+  }
+}
+
+async function callGeminiWithFallback(apiKey, payload) {
+  const models = ["gemini-3.5-flash-lite", "gemini-3.5-flash"];
+  let lastError = "Gagal menghubungi layanan Gemini AI.";
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json();
+
+    if (response.ok) {
+      return data;
+    }
+
+    lastError = data.error?.message || lastError;
+    const isTransient =
+      [429, 500, 502, 503, 504].includes(response.status) ||
+      /high demand|overloaded|unavailable|quota/i.test(lastError);
+
+    if (!isTransient || i === models.length - 1) {
+      throw new Error(lastError);
+    }
+  }
+  throw new Error(lastError);
+}
+
+// =========================================================================
+// TEMPLATE TERKUNCI 1: PPM / RPP / MODUL AJAR (FORMAT M5.LK2)
+// =========================================================================
 function renderPPMTemplate(data, meta) {
   const id = data?.identitas || {};
   const ident = data?.identifikasi || {};
@@ -80,7 +127,6 @@ function renderPPMTemplate(data, meta) {
   const tahunSkrg = new Date().getFullYear();
   const tanggalTtd = meta.kotaTanggal || `..............., ....................... ${tahunSkrg}`;
 
-  // Style inline agar identik di Web Preview, Print PDF, dan Export Word (.doc)
   const tblStyle =
     "width:100%; border-collapse:collapse; table-layout:fixed; margin:0 0 2px 0; font-family:Arial,sans-serif; font-size:11.5px; color:#000; line-height:1.4;";
   const tdBase = "border:1px solid #000; padding:6px 8px; vertical-align:top; text-align:left;";
@@ -91,19 +137,21 @@ function renderPPMTemplate(data, meta) {
   const tdTtd = "border:none; padding:2px 6px; text-align:center; vertical-align:top;";
 
   const kelasFase = [meta.kelas, meta.fase].filter(Boolean).join(" / ") || "-";
-  const alokasiDisplay = meta.alokasiWaktu || id.prediksi_alokasi_waktu || (meta.jpPerMinggu ? `${meta.jpPerMinggu} JP` : "-");
+  const alokasiDisplay =
+    meta.alokasiWaktu || id.prediksi_alokasi_waktu || (meta.jpPerMinggu ? `${meta.jpPerMinggu} JP` : "-");
 
-  const rubrikList = Array.isArray(lamp.rubrik_penilaian) && lamp.rubrik_penilaian.length
-    ? lamp.rubrik_penilaian
-    : [
-        {
-          kriteria: "Ketepatan Pemahaman & Aplikasi Konsep",
-          skor_4: "Sangat Baik (4): Menguasai dan menerapkan seluruh konsep secara akurat dan kontekstual.",
-          skor_3: "Baik (3): Menguasai dan menerapkan sebagian besar konsep dengan tepat.",
-          skor_2: "Cukup (2): Mulai memahami konsep dasar namun masih perlu bimbingan dalam penerapan.",
-          skor_1: "Kurang (1): Belum menunjukkan pemahaman konsep dasar dan memerlukan pendampingan intensif.",
-        },
-      ];
+  const rubrikList =
+    Array.isArray(lamp.rubrik_penilaian) && lamp.rubrik_penilaian.length
+      ? lamp.rubrik_penilaian
+      : [
+          {
+            kriteria: "Ketepatan Pemahaman & Aplikasi Konsep",
+            skor_4: "Sangat Baik (4): Menguasai dan menerapkan seluruh konsep secara akurat dan kontekstual.",
+            skor_3: "Baik (3): Menguasai dan menerapkan sebagian besar konsep dengan tepat.",
+            skor_2: "Cukup (2): Mulai memahami konsep dasar namun masih perlu bimbingan dalam penerapan.",
+            skor_1: "Kurang (1): Belum menunjukkan pemahaman konsep dasar dan memerlukan pendampingan intensif.",
+          },
+        ];
 
   return `
 <div class="ppm-locked-doc" style="font-family:Arial,sans-serif; color:#000;">
@@ -113,7 +161,6 @@ function renderPPMTemplate(data, meta) {
     <p style="margin:0; font-size:12px; font-weight:bold;">&ldquo;Tema/Projek ${esc(judulTema)}&rdquo;</p>
   </div>
 
-  <!-- TABEL 1: IDENTITAS (10 BARIS TERKUNCI) -->
   <table style="${tblStyle}">
     <colgroup>
       <col style="width:18%;" />
@@ -165,7 +212,6 @@ function renderPPMTemplate(data, meta) {
     </tbody>
   </table>
 
-  <!-- TABEL 2: IDENTIFIKASI (7 BARIS TERKUNCI + 8 DPL) -->
   <table style="${tblStyle}">
     <colgroup>
       <col style="width:18%;" />
@@ -175,16 +221,10 @@ function renderPPMTemplate(data, meta) {
     <tbody>
       <tr>
         <td rowspan="7" style="${tdLabel}">Identifikasi</td>
-        <td colspan="2" style="${tdBase}">
-          <strong>Peserta Didik:</strong><br />
-          ${formatText(ident.peserta_didik)}
-        </td>
+        <td colspan="2" style="${tdBase}"><strong>Peserta Didik:</strong><br />${formatText(ident.peserta_didik)}</td>
       </tr>
       <tr>
-        <td colspan="2" style="${tdBase}">
-          <strong>Materi Pelajaran:</strong><br />
-          ${formatText(ident.materi_pelajaran)}
-        </td>
+        <td colspan="2" style="${tdBase}"><strong>Materi Pelajaran:</strong><br />${formatText(ident.materi_pelajaran)}</td>
       </tr>
       <tr>
         <td colspan="2" style="${tdBase}">
@@ -212,7 +252,6 @@ function renderPPMTemplate(data, meta) {
     </tbody>
   </table>
 
-  <!-- TABEL 3: DESAIN PEMBELAJARAN (8 BARIS TERKUNCI) -->
   <table style="${tblStyle}">
     <colgroup>
       <col style="width:18%;" />
@@ -247,7 +286,6 @@ function renderPPMTemplate(data, meta) {
     </tbody>
   </table>
 
-  <!-- TABEL 4: LANGKAH-LANGKAH PEMBELAJARAN (HEADER + 8 BARIS PENGALAMAN BELAJAR) -->
   <table style="${tblStyle}">
     <colgroup>
       <col style="width:18%;" />
@@ -256,9 +294,7 @@ function renderPPMTemplate(data, meta) {
       <col style="width:7%;" />
     </colgroup>
     <tbody>
-      <tr>
-        <th colspan="4" style="${thBar}">Langkah-Langkah Pembelajaran</th>
-      </tr>
+      <tr><th colspan="4" style="${thBar}">Langkah-Langkah Pembelajaran</th></tr>
       <tr>
         <td rowspan="8" style="${tdLabel}">Pengalaman Belajar</td>
         <td colspan="3" style="${tdSubBar}">AWAL</td>
@@ -317,7 +353,6 @@ function renderPPMTemplate(data, meta) {
     </tbody>
   </table>
 
-  <!-- TABEL 5: ASESMEN PEMBELAJARAN (3 BARIS TERKUNCI) -->
   <table style="${tblStyle}">
     <colgroup>
       <col style="width:18%;" />
@@ -337,12 +372,9 @@ function renderPPMTemplate(data, meta) {
     </tbody>
   </table>
 
-  <!-- BLOK TANDA TANGAN (3 KOLOM: KEPALA, WAKA KURIKULUM, GURU) -->
   <table class="ppm-ttd" style="width:100%; border-collapse:collapse; border:none; margin-top:22px; font-family:Arial,sans-serif; font-size:11.5px; color:#000;">
     <tbody>
-      <tr>
-        <td colspan="3" style="border:none; text-align:right; padding:0 12px 10px 0;">${esc(tanggalTtd)}</td>
-      </tr>
+      <tr><td colspan="3" style="border:none; text-align:right; padding:0 12px 10px 0;">${esc(tanggalTtd)}</td></tr>
       <tr>
         <td style="${tdTtd} width:33.3%;">${labelKepala}</td>
         <td style="${tdTtd} width:33.3%;">Waka. Kurikulum</td>
@@ -361,20 +393,14 @@ function renderPPMTemplate(data, meta) {
     </tbody>
   </table>
 
-  <!-- LAMPIRAN -->
-  <div style="margin-top:22px; page-break-before:auto;">
+  <div style="margin-top:22px;">
     <h3 style="margin:0 0 8px 0; font-size:13px; font-weight:bold; text-transform:uppercase; color:#000;">Lampiran</h3>
     <p style="margin:0 0 4px 0; font-size:11.5px;"><strong>1. Instrumen Asesmen (Awal, Proses, dan Akhir)</strong></p>
     <p style="margin:0 0 10px 0; font-size:11.5px;">${formatText(lamp.instrumen_asesmen)}</p>
-
     <p style="margin:0 0 4px 0; font-size:11.5px;"><strong>2. Rubrik Penilaian (Skala 1&ndash;4)</strong></p>
     <table style="${tblStyle}">
       <colgroup>
-        <col style="width:20%;" />
-        <col style="width:20%;" />
-        <col style="width:20%;" />
-        <col style="width:20%;" />
-        <col style="width:20%;" />
+        <col style="width:20%;" /><col style="width:20%;" /><col style="width:20%;" /><col style="width:20%;" /><col style="width:20%;" />
       </colgroup>
       <thead>
         <tr>
@@ -400,10 +426,386 @@ function renderPPMTemplate(data, meta) {
           .join("")}
       </tbody>
     </table>
-
     <p style="margin:10px 0 4px 0; font-size:11.5px;"><strong>3. Bahan Bacaan / LKPD Ringkas / Catatan Observasi Kelas</strong></p>
     <p style="margin:0; font-size:11.5px;">${formatText(lamp.bahan_bacaan_catatan)}</p>
   </div>
+</div>`.trim();
+}
+
+// =========================================================================
+// TEMPLATE TERKUNCI 2: PROTA & PROMES (SESUAI FORMAT FIX LAMA)
+// =========================================================================
+const DEFAULT_MONTHS_GANJIL = [
+  { nama: "Juli", jumlah_pekan: 4, pekan_tidak_efektif: [1, 2, 3], keterangan: "Libur Kenaikan Kelas & MPLS" },
+  { nama: "Agustus", jumlah_pekan: 4, pekan_tidak_efektif: [], keterangan: "" },
+  { nama: "September", jumlah_pekan: 4, pekan_tidak_efektif: [], keterangan: "" },
+  { nama: "Oktober", jumlah_pekan: 5, pekan_tidak_efektif: [], keterangan: "" },
+  { nama: "November", jumlah_pekan: 4, pekan_tidak_efektif: [], keterangan: "" },
+  { nama: "Desember", jumlah_pekan: 4, pekan_tidak_efektif: [1, 2, 3, 4], keterangan: "SAS, Pengolahan Nilai & Libur Semester" },
+];
+
+const DEFAULT_MONTHS_GENAP = [
+  { nama: "Januari", jumlah_pekan: 4, pekan_tidak_efektif: [], keterangan: "" },
+  { nama: "Februari", jumlah_pekan: 4, pekan_tidak_efektif: [], keterangan: "" },
+  { nama: "Maret", jumlah_pekan: 4, pekan_tidak_efektif: [3, 4], keterangan: "Libur Hari Raya / STS" },
+  { nama: "April", jumlah_pekan: 5, pekan_tidak_efektif: [], keterangan: "" },
+  { nama: "Mei", jumlah_pekan: 4, pekan_tidak_efektif: [4], keterangan: "Persiapan SAT / Asesmen" },
+  { nama: "Juni", jumlah_pekan: 4, pekan_tidak_efektif: [1, 2, 3, 4], keterangan: "SAT, Rapor & Libur Kenaikan Kelas" },
+];
+
+function parseDaftarATP(daftarATPText, defaultJp) {
+  if (!daftarATPText || typeof daftarATPText !== "string") return [];
+  const lines = daftarATPText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const result = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const kodeMatch = line.match(/\[([^\]]+)\]/);
+    const semMatch = line.match(/Semester\s+(Ganjil|Genap)/i);
+    const elemMatch = line.match(/Elemen:\s*(.+?)\s*\|\s*TP:/i) || line.match(/Elemen:\s*([^|]+)/i);
+    const tpMatch = line.match(/TP:\s*(.+?)\s*\|\s*Materi:/i) || line.match(/TP:\s*([^|]+)/i);
+    const matMatch = line.match(/Materi:\s*(.+?)\s*\|\s*Alokasi:/i) || line.match(/Materi:\s*([^|]+)/i);
+    const jpMatch = line.match(/Alokasi:\s*(\d+)/i);
+
+    if (!kodeMatch && !tpMatch) continue;
+
+    result.push({
+      kode_tp: kodeMatch ? kodeMatch[1].trim() : `TP-${String(i + 1).padStart(2, "0")}`,
+      semester: semMatch && semMatch[1].toLowerCase() === "genap" ? "Genap" : "Ganjil",
+      elemen: elemMatch ? elemMatch[1].trim() : "-",
+      tujuan_pembelajaran: tpMatch ? tpMatch[1].trim() : line,
+      topik_materi: matMatch ? matMatch[1].trim() : "-",
+      alokasi_jp: jpMatch ? Math.max(1, Number(jpMatch[1])) : Math.max(2, Number(defaultJp) || 4),
+    });
+  }
+  return result;
+}
+
+function normalizeMonths(rawMonths, defaults) {
+  return defaults.map((def, idx) => {
+    const found = Array.isArray(rawMonths)
+      ? rawMonths.find((m) => String(m?.nama || "").toLowerCase().startsWith(def.nama.toLowerCase().slice(0, 3))) ||
+        rawMonths[idx]
+      : null;
+
+    const jumlahPekanRaw = Number(found?.jumlah_pekan);
+    const jumlah_pekan = jumlahPekanRaw === 5 ? 5 : jumlahPekanRaw === 4 ? 4 : def.jumlah_pekan;
+
+    const rawNonEff = Array.isArray(found?.pekan_tidak_efektif)
+      ? found.pekan_tidak_efektif
+      : def.pekan_tidak_efektif;
+
+    const pekan_tidak_efektif = [...new Set(
+      rawNonEff
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= jumlah_pekan)
+    )].sort((a, b) => a - b);
+
+    return {
+      nama: def.nama,
+      jumlah_pekan,
+      pekan_tidak_efektif,
+      keterangan: String(found?.keterangan ?? def.keterangan ?? "").trim(),
+    };
+  });
+}
+
+function buildSemesterSchedule(tpItems, months, jpPerMinggu) {
+  const jpMinggu = Math.max(1, Number(jpPerMinggu) || 2);
+  const totalPekan = months.reduce((s, m) => s + m.jumlah_pekan, 0);
+
+  const effectiveSlots = [];
+  months.forEach((m, mIdx) => {
+    const nonEffSet = new Set(m.pekan_tidak_efektif);
+    for (let w = 1; w <= m.jumlah_pekan; w++) {
+      if (!nonEffSet.has(w)) effectiveSlots.push({ mIdx, weekNum: w });
+    }
+  });
+
+  const pekanEfektif = effectiveSlots.length;
+  const pekanTidakEfektif = totalPekan - pekanEfektif;
+  const kapasitasKBM = pekanEfektif * jpMinggu;
+
+  const adjusted = tpItems.map((tp) => ({
+    ...tp,
+    awal_jp: Math.max(1, Number(tp.alokasi_jp) || jpMinggu),
+    final_jp: Math.max(1, Number(tp.alokasi_jp) || jpMinggu),
+    selisih_jp: 0,
+  }));
+
+  const kebutuhanAwal = adjusted.reduce((s, t) => s + t.awal_jp, 0);
+
+  // Penyesuaian otomatis proporsional bila kebutuhan TP awal melebihi kapasitas KBM semester
+  if (adjusted.length > 0 && kapasitasKBM > 0 && kebutuhanAwal > kapasitasKBM) {
+    if (adjusted.length <= pekanEfektif) {
+      const weeksArr = adjusted.map((t) => Math.max(1, Math.round(t.awal_jp / jpMinggu)));
+      let sumWeeks = weeksArr.reduce((s, w) => s + w, 0);
+
+      if (sumWeeks > pekanEfektif) {
+        while (sumWeeks > pekanEfektif) {
+          let cutIdx = -1;
+          let maxW = 1;
+          for (let i = weeksArr.length - 1; i >= 0; i--) {
+            if (weeksArr[i] > maxW) {
+              maxW = weeksArr[i];
+              cutIdx = i;
+            }
+          }
+          if (cutIdx === -1) break;
+          weeksArr[cutIdx] -= 1;
+          sumWeeks -= 1;
+        }
+      }
+
+      adjusted.forEach((t, i) => {
+        t.final_jp = weeksArr[i] * jpMinggu;
+        t.selisih_jp = t.final_jp - t.awal_jp;
+      });
+    } else {
+      const base = Math.max(1, Math.floor(kapasitasKBM / adjusted.length));
+      let rem = Math.max(0, kapasitasKBM - base * adjusted.length);
+      adjusted.forEach((t) => {
+        const extra = rem > 0 ? 1 : 0;
+        if (rem > 0) rem -= 1;
+        t.final_jp = base + extra;
+        t.selisih_jp = t.final_jp - t.awal_jp;
+      });
+    }
+  }
+
+  // Distribusi JP berurutan per pekan efektif
+  const remaining = effectiveSlots.map(() => jpMinggu);
+  let slotIdx = 0;
+  let terjadwal = 0;
+
+  const scheduledTPs = adjusted.map((tp) => {
+    const grid = months.map(() => ({}));
+    let need = tp.final_jp;
+
+    while (need > 0 && slotIdx < effectiveSlots.length) {
+      const take = Math.min(need, remaining[slotIdx]);
+      if (take > 0) {
+        const slot = effectiveSlots[slotIdx];
+        grid[slot.mIdx][slot.weekNum] = (grid[slot.mIdx][slot.weekNum] || 0) + take;
+        need -= take;
+        remaining[slotIdx] -= take;
+        terjadwal += take;
+      }
+      if (remaining[slotIdx] <= 0) slotIdx++;
+    }
+
+    return {
+      ...tp,
+      pertemuan: Math.max(1, Math.ceil(tp.final_jp / jpMinggu)),
+      grid,
+    };
+  });
+
+  const nonEffNotes = months
+    .filter((m) => m.pekan_tidak_efektif.length > 0 && m.keterangan)
+    .map((m) => `${m.nama} mgg ${m.pekan_tidak_efektif.join(",")}: ${m.keterangan}`)
+    .join("; ");
+
+  return {
+    months,
+    totalPekan,
+    pekanEfektif,
+    pekanTidakEfektif,
+    kapasitasKBM,
+    kebutuhanAwal,
+    terjadwal,
+    tps: scheduledTPs,
+    nonEffNotes,
+  };
+}
+
+function renderPromesMatrixBlock(sectionTitle, sched, jpMinggu) {
+  const thStyle =
+    "border:1px solid #64748b; background-color:#e2e8f0; color:#0f172a; font-weight:bold; text-align:center; vertical-align:middle; padding:3px 2px; font-size:7.5pt;";
+  const tdStyle =
+    "border:1px solid #94a3b8; vertical-align:middle; padding:4px 3px; font-size:7.8pt; color:#0f172a;";
+  const weekWidth = (64 / Math.max(1, sched.totalPekan)).toFixed(2);
+
+  const monthHeaders = sched.months
+    .map(
+      (m) =>
+        `<th colspan="${m.jumlah_pekan}" style="${thStyle} width:${(Number(weekWidth) * m.jumlah_pekan).toFixed(2)}%;">${esc(m.nama)}</th>`
+    )
+    .join("");
+
+  const weekSubHeaders = sched.months
+    .map((m) => {
+      let cols = "";
+      for (let w = 1; w <= m.jumlah_pekan; w++) {
+        cols += `<th style="${thStyle} width:${weekWidth}%; font-size:7pt; padding:2px 1px;">${w}</th>`;
+      }
+      return cols;
+    })
+    .join("");
+
+  const bodyRows = sched.tps.length
+    ? sched.tps
+        .map((tp, idx) => {
+          const labelMateri =
+            tp.elemen && tp.elemen !== "-" && tp.topik_materi && tp.topik_materi !== "-"
+              ? `${tp.elemen} &mdash; ${tp.topik_materi}`
+              : tp.topik_materi && tp.topik_materi !== "-"
+              ? tp.topik_materi
+              : tp.tujuan_pembelajaran;
+
+          const weekCells = sched.months
+            .map((m, mIdx) => {
+              const nonEffSet = new Set(m.pekan_tidak_efektif);
+              let cells = "";
+              for (let w = 1; w <= m.jumlah_pekan; w++) {
+                if (nonEffSet.has(w)) {
+                  cells += `<td style="border:1px solid #94a3b8; background-color:#e2e8f0; text-align:center; vertical-align:middle; padding:2px 1px; font-size:7.5pt; color:#64748b;">&nbsp;</td>`;
+                } else if (tp.grid[mIdx][w]) {
+                  cells += `<td style="border:1px solid #94a3b8; background-color:#ecfdf5; text-align:center; vertical-align:middle; padding:2px 1px; font-size:7.5pt; font-weight:bold; color:#047857;">${tp.grid[mIdx][w]}</td>`;
+                } else {
+                  cells += `<td style="border:1px solid #94a3b8; background-color:#ffffff; text-align:center; vertical-align:middle; padding:2px 1px; font-size:7.5pt; color:#94a3b8;">-</td>`;
+                }
+              }
+              return cells;
+            })
+            .join("");
+
+          return `
+        <tr>
+          <td style="${tdStyle} text-align:center; width:3%;">${idx + 1}</td>
+          <td style="${tdStyle} text-align:left; vertical-align:top; width:26.5%; padding:4px 5px; line-height:1.3;"><strong>[${esc(tp.kode_tp)}]</strong> ${labelMateri}</td>
+          <td style="${tdStyle} text-align:center; font-weight:bold; width:6.5%;">${tp.final_jp} JP</td>
+          ${weekCells}
+        </tr>`;
+        })
+        .join("")
+    : `<tr><td colspan="${3 + sched.totalPekan}" style="${tdStyle} text-align:center; padding:10px; color:#64748b;">Belum ada Tujuan Pembelajaran untuk semester ini.</td></tr>`;
+
+  return `
+  <div style="margin-top:14px;">
+    <h4 style="margin:0 0 3px 0; font-family:'Times New Roman',serif; font-size:10.5pt; font-weight:bold; text-transform:uppercase; color:#0f172a;">${esc(sectionTitle)}</h4>
+    <p style="margin:0 0 6px 0; font-family:'Times New Roman',serif; font-size:8.5pt; color:#334155; text-align:center;">
+      Total Pekan: <strong>${sched.totalPekan} mgg</strong> |
+      Pekan Efektif: <strong>${sched.pekanEfektif} mgg</strong> |
+      Pekan Tidak Efektif: <strong>${sched.pekanTidakEfektif} mgg</strong> |
+      Kapasitas KBM: <strong>${sched.kapasitasKBM} JP</strong> (${sched.pekanEfektif} &times; ${jpMinggu} JP) |
+      Kebutuhan TP Awal: <strong>${sched.kebutuhanAwal} JP</strong> |
+      Terjadwal: <strong>${sched.terjadwal} JP</strong>
+    </p>
+    <table style="width:100%; border-collapse:collapse; table-layout:fixed; margin:0 0 4px 0; font-family:'Times New Roman',serif;">
+      <thead>
+        <tr>
+          <th rowspan="2" style="${thStyle} width:3%;">No</th>
+          <th rowspan="2" style="${thStyle} width:26.5%;">Tujuan Pembelajaran / Materi &amp; Kegiatan</th>
+          <th rowspan="2" style="${thStyle} width:6.5%;">Alokasi</th>
+          ${monthHeaders}
+        </tr>
+        <tr>${weekSubHeaders}</tr>
+      </thead>
+      <tbody>${bodyRows}</tbody>
+    </table>
+    <p style="margin:2px 0 0 0; font-family:'Times New Roman',serif; font-size:7.5pt; color:#475569;">
+      <em>Keterangan: Kotak abu-abu = Pekan Tidak Efektif${sched.nonEffNotes ? ` (${esc(sched.nonEffNotes)})` : ""}; Kotak hijau = Alokasi JP KBM Efektif per minggu; (-) = Pekan efektif tidak terjadwal TP terkait.</em>
+    </p>
+  </div>`.trim();
+}
+
+function renderProtaPromesTemplate({ meta, ganjilSched, genapSched, showGanjil, showGenap }) {
+  const jpMinggu = Math.max(1, Number(meta.jpPerMinggu) || 2);
+  const protaTPs = [
+    ...(showGanjil ? ganjilSched.tps.map((t) => ({ ...t, semester: "Ganjil" })) : []),
+    ...(showGenap ? genapSched.tps.map((t) => ({ ...t, semester: "Genap" })) : []),
+  ];
+
+  const totalProtaJP = protaTPs.reduce((s, t) => s + t.final_jp, 0);
+  const totalProtaMgg = protaTPs.reduce((s, t) => s + t.pertemuan, 0);
+
+  const thProta =
+    "border:1px solid #64748b; background-color:#e2e8f0; color:#0f172a; font-weight:bold; text-align:center; vertical-align:middle; padding:5px 4px; font-size:8.5pt;";
+  const tdProta =
+    "border:1px solid #94a3b8; vertical-align:top; padding:5px 6px; font-size:8.5pt; color:#0f172a; line-height:1.35;";
+
+  const protaRows = protaTPs.length
+    ? protaTPs
+        .map(
+          (tp, idx) => `
+      <tr>
+        <td style="${tdProta} text-align:center; width:4%;">${idx + 1}</td>
+        <td style="${tdProta} text-align:center; width:8.5%;">${esc(tp.semester)}</td>
+        <td style="${tdProta} text-align:left; width:42.5%;"><strong>[${esc(tp.kode_tp)}]</strong> ${esc(tp.tujuan_pembelajaran)}</td>
+        <td style="${tdProta} text-align:left; width:26%;">${esc(tp.topik_materi)}</td>
+        <td style="${tdProta} text-align:center; width:10%;">
+          <strong>${tp.final_jp} JP</strong>${tp.selisih_jp < 0 ? `<br /><span style="font-size:7pt; color:#0284c7;">${tp.selisih_jp} JP (awal ${tp.awal_jp} JP)</span>` : ""}
+        </td>
+        <td style="${tdProta} text-align:center; width:9%;">${tp.pertemuan} mgg</td>
+      </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="6" style="${tdProta} text-align:center; padding:10px; color:#64748b;">Belum ada Tujuan Pembelajaran untuk ditampilkan.</td></tr>`;
+
+  const promesBlocks = [];
+  if (showGanjil) {
+    promesBlocks.push(
+      renderPromesMatrixBlock("II. PROGRAM SEMESTER (PROMES) — SEMESTER GANJIL (JULI – DESEMBER)", ganjilSched, jpMinggu)
+    );
+  }
+  if (showGenap) {
+    const nomorPromes = showGanjil ? "III" : "II";
+    promesBlocks.push(
+      renderPromesMatrixBlock(
+        `${nomorPromes}. PROGRAM SEMESTER (PROMES) — SEMESTER GENAP (JANUARI – JUNI)`,
+        genapSched,
+        jpMinggu
+      )
+    );
+  }
+
+  return `
+<div class="prota-promes-locked-doc" style="font-family:'Times New Roman',serif; color:#0f172a;">
+  <div style="text-align:center; margin-bottom:10px;">
+    <h3 style="margin:0 0 3px 0; font-size:12.5pt; font-weight:bold; text-transform:uppercase; color:#0f172a;">PROGRAM TAHUNAN &amp; PROGRAM SEMESTER</h3>
+    <p style="margin:0; font-size:9pt; color:#1e293b;">
+      Mata Pelajaran: <strong>${esc(meta.mapel || "-")}</strong> |
+      Fase/Kelas: <strong>${esc(meta.fase || "-")} / ${esc(meta.kelas || "-")}</strong> |
+      Alokasi Input Pengajar: <strong>${jpMinggu} JP/minggu</strong> |
+      TA <strong>${esc(meta.tahunAjaran || "2026/2027")}</strong>
+    </p>
+  </div>
+
+  <h4 style="margin:8px 0 5px 0; font-size:10.5pt; font-weight:bold; text-transform:uppercase; color:#0f172a;">I. PROGRAM TAHUNAN (PROTA)</h4>
+  <table style="width:100%; border-collapse:collapse; table-layout:fixed; margin:0 0 10px 0; font-family:'Times New Roman',serif;">
+    <colgroup>
+      <col style="width:4%;" />
+      <col style="width:8.5%;" />
+      <col style="width:42.5%;" />
+      <col style="width:26%;" />
+      <col style="width:10%;" />
+      <col style="width:9%;" />
+    </colgroup>
+    <thead>
+      <tr>
+        <th style="${thProta} width:4%;">No</th>
+        <th style="${thProta} width:8.5%;">Semester</th>
+        <th style="${thProta} width:42.5%;">Kode &amp; Tujuan Pembelajaran (TP)</th>
+        <th style="${thProta} width:26%;">Materi Pokok</th>
+        <th style="${thProta} width:10%;">Alokasi (JP)</th>
+        <th style="${thProta} width:9%;">Pertemuan</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${protaRows}
+      <tr>
+        <td colspan="4" style="${tdProta} text-align:right; font-weight:bold; background-color:#f8fafc;">Total Alokasi Waktu</td>
+        <td style="${tdProta} text-align:center; font-weight:bold; background-color:#f8fafc;">${totalProtaJP} JP</td>
+        <td style="${tdProta} text-align:center; font-weight:bold; background-color:#f8fafc;">${totalProtaMgg} mgg</td>
+      </tr>
+    </tbody>
+  </table>
+
+  ${promesBlocks.join("\n")}
 </div>`.trim();
 }
 
@@ -429,6 +831,8 @@ export async function onRequestPost(context) {
       jpPerMinggu,
       semester,
       tahunAjaran,
+      cakupanProta,
+      daftarATP,
       jadwalTeks,
       kaldikTeks,
       referensiCP,
@@ -452,12 +856,12 @@ export async function onRequestPost(context) {
       kotaTanggal,
     } = body;
 
-    const jenisNorm = (jenis || "").toLowerCase();
+    const jenisNorm = String(jenis || "").toLowerCase();
     const isPPM = ["rpp", "modul ajar", "ppm", "perencanaan pembelajaran mendalam"].some((k) =>
       jenisNorm.includes(k)
     );
-
-    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`;
+    const isProtaPromes =
+      jenisNorm === "prota_promes" || jenisNorm.includes("prota") || jenisNorm.includes("promes");
 
     // =========================================================================
     // MODE 1: ANALISIS CP -> ATP (ARRAY JSON)
@@ -509,38 +913,17 @@ PRINSIP & ATURAN WAJIB PENYUSUNAN ATP:
   }
 ]`;
 
-      const response = await fetch(geminiUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: promptATP }] }],
-          generationConfig: {
-            temperature: 0.3,
-            maxOutputTokens: 8192,
-            responseMimeType: "application/json",
-          },
-        }),
+      const data = await callGeminiWithFallback(apiKey, {
+        contents: [{ parts: [{ text: promptATP }] }],
+        generationConfig: {
+          temperature: 0.3,
+          maxOutputTokens: 8192,
+          responseMimeType: "application/json",
+        },
       });
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error?.message || "Gagal menghubungi layanan Gemini AI.");
-      }
-
-      let rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
-      rawText = rawText.replace(/```json|```/gi, "").trim();
-      let parsed;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        const start = rawText.indexOf("[");
-        const end = rawText.lastIndexOf("]");
-        if (start === -1 || end === -1) {
-          throw new Error("Respons AI belum terbaca sebagai daftar TP. Silakan klik Proses ulang.");
-        }
-        parsed = JSON.parse(rawText.slice(start, end + 1));
-      }
-
+      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
+      const parsed = extractJson(rawText, "[", "]");
       const items = Array.isArray(parsed)
         ? parsed
         : parsed.items || parsed.tp || parsed.data || parsed.alur_tujuan_pembelajaran || [];
@@ -640,50 +1023,23 @@ ATURAN WAJIB:
   "lampiran": {
     "instrumen_asesmen": "Ringkasan contoh pertanyaan/tugas untuk asesmen awal, proses, dan akhir",
     "rubrik_penilaian": [
-      {
-        "kriteria": "...",
-        "skor_4": "...",
-        "skor_3": "...",
-        "skor_2": "...",
-        "skor_1": "..."
-      }
+      { "kriteria": "...", "skor_4": "...", "skor_3": "...", "skor_2": "...", "skor_1": "..." }
     ],
     "bahan_bacaan_catatan": "Ringkasan bahan ajar/LKPD singkat/daftar periksa observasi kelas"
   }
 }`;
 
-      const response = await fetch(geminiUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: promptPPM }] }],
-          generationConfig: {
-            temperature: 0.25,
-            maxOutputTokens: 8192,
-            responseMimeType: "application/json",
-          },
-        }),
+      const data = await callGeminiWithFallback(apiKey, {
+        contents: [{ parts: [{ text: promptPPM }] }],
+        generationConfig: {
+          temperature: 0.25,
+          maxOutputTokens: 8192,
+          responseMimeType: "application/json",
+        },
       });
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error?.message || "Gagal menghubungi layanan Gemini AI.");
-      }
-
-      let rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-      rawText = rawText.replace(/```json|```/gi, "").trim();
-
-      let ppmJson;
-      try {
-        ppmJson = JSON.parse(rawText);
-      } catch {
-        const start = rawText.indexOf("{");
-        const end = rawText.lastIndexOf("}");
-        if (start === -1 || end === -1) {
-          throw new Error("Respons AI untuk PPM belum terbaca dengan benar. Silakan klik Buat ulang.");
-        }
-        ppmJson = JSON.parse(rawText.slice(start, end + 1));
-      }
+      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+      const ppmJson = extractJson(rawText, "{", "}");
 
       const lockedHtml = renderPPMTemplate(ppmJson, {
         mapel,
@@ -713,7 +1069,125 @@ ATURAN WAJIB:
     }
 
     // =========================================================================
-    // MODE 3: GENERATOR DOKUMEN HTML LAINNYA (RPE, PROTA/PROMES, LKPD, ASESMEN)
+    // MODE 3: PROTA & PROMES (FORMAT TERKUNCI SESUAI FORMAT FIX LAMA)
+    // =========================================================================
+    if (isProtaPromes) {
+      const jpMinggu = Math.max(1, Number(jpPerMinggu) || 2);
+      const cakupanLower = String(cakupanProta || "").toLowerCase();
+      const onlyGanjil = cakupanLower.includes("ganjil") && !cakupanLower.includes("genap");
+      const onlyGenap = cakupanLower.includes("genap") && !cakupanLower.includes("ganjil");
+      const showGanjil = !onlyGenap;
+      const showGenap = !onlyGanjil;
+
+      const parsedATP = parseDaftarATP(daftarATP, jpMinggu);
+      const needGenerateTP = parsedATP.length === 0;
+
+      const promptProta = `Anda adalah pakar kurikulum nasional Indonesia.
+Petakan kalender pekan efektif untuk Program Tahunan (Prota) dan Program Semester (Promes):
+- Mata Pelajaran: ${mapel || "-"}
+- Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
+- Tahun Ajaran: ${tahunAjaran || "2026/2027"}
+- Alokasi Waktu: ${jpMinggu} JP/minggu
+- Referensi Kalender Pendidikan (Kaldik): ${kaldikTeks ? kaldikTeks.slice(0, 6000) : "Gunakan kalender pendidikan standar Kemendikdasmen (Ganjil 25 pekan / 18 pekan efektif; Genap 25 pekan / 18 pekan efektif)."}
+- Catatan Tambahan Guru: ${detail || "-"}
+${
+  needGenerateTP
+    ? `\nDATA ATP BELUM ADA. Turunkan 6 sampai 8 Tujuan Pembelajaran (TP) terukur dari CP berikut (seimbang antara Semester Ganjil dan Genap):\n"""\n${(referensiCP || "").slice(0, 15000)}\n"""`
+    : `\nDaftar ATP sudah tersedia di sistem, jadi kosongkan "tp_list" ([]). Fokus memetakan bulan & pekan tidak efektif dari Kaldik.`
+}
+
+ATURAN WAJIB:
+1. Ganjil wajib berisi 6 bulan berurutan: Juli, Agustus, September, Oktober, November, Desember.
+2. Genap wajib berisi 6 bulan berurutan: Januari, Februari, Maret, April, Mei, Juni.
+3. "jumlah_pekan" bernilai 4 atau 5 (standar 25 pekan per semester).
+4. "pekan_tidak_efektif" berupa array nomor minggu (misal [1, 2, 3]) yang libur / MPLS / STS / SAS / SAT / bagi rapor sesuai Kaldik.
+5. Kembalikan HANYA objek JSON murni dengan struktur persis:
+{
+  "ganjil": [
+    { "nama": "Juli", "jumlah_pekan": 4, "pekan_tidak_efektif": [1, 2, 3], "keterangan": "Libur & MPLS" },
+    { "nama": "Agustus", "jumlah_pekan": 4, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "September", "jumlah_pekan": 4, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "Oktober", "jumlah_pekan": 5, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "November", "jumlah_pekan": 4, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "Desember", "jumlah_pekan": 4, "pekan_tidak_efektif": [1, 2, 3, 4], "keterangan": "SAS, Rapor & Libur" }
+  ],
+  "genap": [
+    { "nama": "Januari", "jumlah_pekan": 4, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "Februari", "jumlah_pekan": 4, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "Maret", "jumlah_pekan": 4, "pekan_tidak_efektif": [3, 4], "keterangan": "Libur Hari Raya / STS" },
+    { "nama": "April", "jumlah_pekan": 5, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "Mei", "jumlah_pekan": 4, "pekan_tidak_efektif": [4], "keterangan": "Persiapan SAT" },
+    { "nama": "Juni", "jumlah_pekan": 4, "pekan_tidak_efektif": [1, 2, 3, 4], "keterangan": "SAT, Rapor & Libur" }
+  ],
+  "tp_list": ${
+    needGenerateTP
+      ? `[
+    {
+      "kode_tp": "TP-01",
+      "semester": "Ganjil",
+      "elemen": "Nama Elemen",
+      "tujuan_pembelajaran": "Peserta didik mampu ...",
+      "topik_materi": "Materi pokok...",
+      "alokasi_jp": ${jpMinggu * 3}
+    }
+  ]`
+      : "[]"
+  }
+}`;
+
+      const data = await callGeminiWithFallback(apiKey, {
+        contents: [{ parts: [{ text: promptProta }] }],
+        generationConfig: {
+          temperature: 0.2,
+          maxOutputTokens: 6144,
+          responseMimeType: "application/json",
+        },
+      });
+
+      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+      const parsed = extractJson(rawText, "{", "}");
+
+      const ganjilMonths = normalizeMonths(parsed?.ganjil, DEFAULT_MONTHS_GANJIL);
+      const genapMonths = normalizeMonths(parsed?.genap, DEFAULT_MONTHS_GENAP);
+
+      const finalTPList = parsedATP.length
+        ? parsedATP
+        : (Array.isArray(parsed?.tp_list) ? parsed.tp_list : []).map((t, i) => ({
+            kode_tp: String(t.kode_tp || `TP-${String(i + 1).padStart(2, "0")}`).trim(),
+            semester: String(t.semester || "").toLowerCase() === "genap" ? "Genap" : "Ganjil",
+            elemen: String(t.elemen || "-").trim(),
+            tujuan_pembelajaran: String(t.tujuan_pembelajaran || "-").trim(),
+            topik_materi: String(t.topik_materi || "-").trim(),
+            alokasi_jp: Math.max(1, Number(t.alokasi_jp) || jpMinggu * 3),
+          }));
+
+      const ganjilTPs = finalTPList.filter((t) => t.semester !== "Genap");
+      const genapTPs = finalTPList.filter((t) => t.semester === "Genap");
+
+      const ganjilSched = buildSemesterSchedule(ganjilTPs, ganjilMonths, jpMinggu);
+      const genapSched = buildSemesterSchedule(genapTPs, genapMonths, jpMinggu);
+
+      const lockedProtaHtml = renderProtaPromesTemplate({
+        meta: {
+          mapel,
+          kelas,
+          fase,
+          jpPerMinggu: jpMinggu,
+          tahunAjaran: tahunAjaran || "2026/2027",
+        },
+        ganjilSched,
+        genapSched,
+        showGanjil,
+        showGenap,
+      });
+
+      return new Response(JSON.stringify({ result: lockedProtaHtml }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    // =========================================================================
+    // MODE 4: GENERATOR DOKUMEN HTML LAINNYA (RPE, LKPD, ASESMEN)
     // =========================================================================
     let instruksiKhusus = "";
 
@@ -757,18 +1231,9 @@ ATURAN FORMAT OUTPUT (SANGAT PENTING):
 2. JANGAN gunakan tanda markdown seperti \`\`\`html atau ** atau #.
 3. Jangan membuat Kop Surat di bagian paling atas karena Kop Surat Gambar akan dipasang otomatis oleh sistem saat dicetak/diunduh ke Word. Mulai langsung dari judul dokumen.`;
 
-    const response = await fetch(geminiUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-      }),
+    const data = await callGeminiWithFallback(apiKey, {
+      contents: [{ parts: [{ text: prompt }] }],
     });
-
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data.error?.message || "Gagal menghubungi layanan Gemini AI.");
-    }
 
     let htmlResult = data.candidates?.[0]?.content?.parts?.[0]?.text || "<p>Tidak ada hasil.</p>";
     htmlResult = htmlResult.replace(/```html|```/gi, "").trim();
