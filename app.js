@@ -1,85 +1,48 @@
-// =============================================================================
+// =====================================================================
 // FILE: app.js
-// Aplikasi: Kotak Digital Pak El — Portal Administrasi & Kurikulum Guru
-// CATATAN PENTING:
-// Ganti nilai SUPABASE_ANON_KEY di baris ke-11 dengan Publishable / Anon Key
-// milik Bapak dari Supabase (Project Settings -> API Keys).
-// File ini HANYA berisi logika JavaScript (TIDAK ada tag <!DOCTYPE html>).
-// =============================================================================
+// Kotak Digital Pak El — Frontend Logic Lengkap
+// PENTING: Tempel SUPABASE_ANON_KEY milik Bapak pada baris ke-8!
+// =====================================================================
 
 const SUPABASE_URL = "https://rvcqszgjcyvftuxuirsl.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJ2Y3FzemdqY3l2ZnR1eHVpcnNsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY0NjUyMzksImV4cCI6MjExMjA0MTIzOX0.7z7VrwMd0VvBGtVG-UA4zC4yN0i7f0_4nzrC-jMRiPk";
 
-let supabaseClient = null;
-try {
-  if (window.supabase && typeof window.supabase.createClient === "function") {
-    supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-  }
-} catch (err) {
-  console.error("Gagal inisialisasi Supabase:", err);
-}
+const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-// Konfigurasi Worker PDF.js (dipasang dari app.js agar index.html murni HTML/CSS)
-if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
+// Konfigurasi PDF.js worker
+if (window.pdfjsLib) {
   window.pdfjsLib.GlobalWorkerOptions.workerSrc =
     "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 }
 
-// =============================================================================
-// [STATE GLOBAL]
-// =============================================================================
-let authMode = "login";
+// =====================================================================
+// GLOBAL STATE
+// =====================================================================
 let currentUser = null;
-let currentView = "dashboard";
+let authMode = "login";
+let profilData = null;
+let mapelData = [];
+let kaldikData = [];
+let jadwalData = [];
+let atpData = [];
+let perangkatData = [];
+let jurnalData = [];
+let siswaData = [];
+let absensiMap = {};
+let absensiAllToday = [];
+let nilaiMap = {};
+let nilaiAllData = [];
+let prosemSyncCache = {}; // { mapel_id: { kode_tp_upper: { jp_prosem, pertemuan_prosem, catatan } } }
+let activeSyncModalMapelId = null;
 
-let profilSekolah = null;
-let kopSuratBase64 = "";
+// Chart.js instances
+let dashBarChart = null;
+let dashDoughnutChart = null;
+let dashDoughnutMode = "doc"; // 'doc' | 'hadir'
 
-let mapelList = [];
-let kaldikList = [];
-let jadwalList = [];
-let allATPList = [];
-let dokumenList = [];
-let jurnalList = [];
-let siswaList = [];
-let absensiList = [];
-let nilaiList = [];
-
-// Cache spesifik per halaman
-let activeATPList = [];
-let cacheMapelModul = [];
-let cacheATPModul = [];
-let cacheHasilModulHTML = "";
-let cacheProtaAutoFit = null;
-let cacheProtaTPList = [];
-let lkpdAtpList = [];
-let asesmenAtpList = [];
-let asesmenActiveTab = "all";
-let currentAsesmenBundle = {
-  fullHtml: "",
-  kisiHtml: "",
-  kartuHtml: "",
-  naskahHtml: "",
-  examviewTxt: "",
-};
-
-// =============================================================================
-// [HELPER AMAN DOM & UTILITAS]
-// =============================================================================
-function el(id) {
-  return document.getElementById(id);
-}
-
-function setHTML(id, html) {
-  const node = el(id);
-  if (node) node.innerHTML = html;
-}
-
-function setText(id, text) {
-  const node = el(id);
-  if (node) node.textContent = text;
-}
-
+// =====================================================================
+// UTILITAS UMUM
+// =====================================================================
 function escapeHTML(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -89,2761 +52,2890 @@ function escapeHTML(str) {
     .replace(/'/g, "&#39;");
 }
 
-function showToast(message, type = "success") {
-  const toast = el("toast");
-  if (!toast) return;
-  const colorMap = {
-    success: "bg-emerald-600",
-    error: "bg-red-600",
-    warning: "bg-amber-600",
-    info: "bg-slate-800",
-  };
-  toast.className = `fixed bottom-5 right-5 z-[100] flex items-center gap-2 px-4 py-3 rounded-xl shadow-xl text-white text-xs sm:text-sm font-medium transition-all no-print ${colorMap[type] || colorMap.success}`;
-  toast.textContent = message;
-  toast.classList.remove("hidden");
+function showToast(msg, type = "success") {
+  const el = document.getElementById("toast");
+  if (!el) return;
+  el.className = `fixed bottom-5 right-5 z-[100] max-w-sm px-4 py-3 rounded-xl shadow-xl text-white text-sm font-medium flex items-center gap-2 transition-all ${
+    type === "error" ? "bg-rose-600" : type === "warning" ? "bg-amber-600" : "bg-emerald-600"
+  }`;
+  el.textContent = msg;
+  el.classList.remove("hidden");
   clearTimeout(window.__toastTimer);
-  window.__toastTimer = setTimeout(() => toast.classList.add("hidden"), 3800);
+  window.__toastTimer = setTimeout(() => el.classList.add("hidden"), 4000);
 }
 
-function refreshIcons() {
-  if (window.lucide && typeof window.lucide.createIcons === "function") {
-    window.lucide.createIcons();
-  }
+function setDefaultDates() {
+  const today = new Date().toISOString().slice(0, 10);
+  const jt = document.getElementById("jurnal-tanggal");
+  const at = document.getElementById("absensi-tanggal");
+  if (jt && !jt.value) jt.value = today;
+  if (at && !at.value) at.value = today;
 }
 
-function checkSupabaseKeyReady() {
-  if (!supabaseClient || SUPABASE_ANON_KEY.includes("TEMPEL_PUBLISHABLE_KEY")) {
-    showToast("Isi SUPABASE_ANON_KEY di baris ke-11 file app.js terlebih dahulu.", "warning");
-    return false;
-  }
-  return true;
+function normalizeKodeTp(kode, fallbackIdx = 0) {
+  const s = String(kode || "").trim().toUpperCase();
+  const m = s.match(/TP[-_\s]*0*(\d+)/i);
+  if (m) return `TP-${String(Number(m[1])).padStart(2, "0")}`;
+  return s || `TP-${String(fallbackIdx + 1).padStart(2, "0")}`;
 }
 
-function readLocalStore(key, fallback = []) {
+function getLocalJson(key, fallback) {
   try {
-    const raw = localStorage.getItem(`kdpe_${currentUser?.id || "anon"}_${key}`);
+    const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : fallback;
-  } catch {
+  } catch (_) {
     return fallback;
   }
 }
 
-function writeLocalStore(key, value) {
+function setLocalJson(key, val) {
   try {
-    localStorage.setItem(`kdpe_${currentUser?.id || "anon"}_${key}`, JSON.stringify(value));
-  } catch {
-    // Abaikan jika quota penuh
-  }
+    localStorage.setItem(key, JSON.stringify(val));
+  } catch (_) {}
 }
 
-function csvEscape(val) {
-  const s = String(val ?? "").replace(/"/g, '""');
-  return `"${s}"`;
-}
-
-function downloadTextFile(filename, content, mime = "text/plain;charset=utf-8") {
-  const blob = new Blob([content], { type: mime });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-}
-
-// =============================================================================
-// [HELPER JP DINAMIS — MURNI DARI INPUT PENGAJAR, TANPA ANGKA PATEN]
-// =============================================================================
-function ambilJPPerMingguGuru(mapelId) {
-  const mId = String(mapelId || "");
-  const jadwalMapel = jadwalList.filter((j) => String(j.mapel_id) === mId);
-  const totalDariJadwal = jadwalMapel.reduce(
-    (sum, j) => sum + (Number(j.jumlah_jam) || Number(j.jumlah_jp) || 0),
-    0
-  );
-  if (totalDariJadwal > 0) return totalDariJadwal;
-  const mapelObj = mapelList.find((m) => String(m.id) === mId);
-  return Number(mapelObj?.jp_per_minggu) || 0;
-}
-
-function getNamaMapelById(mapelId) {
-  const m = mapelList.find((x) => String(x.id) === String(mapelId));
-  return m ? `${m.nama_mapel}${m.kelas ? ` (${m.kelas})` : ""}` : "-";
-}
-
-// =============================================================================
-// [EKSTRAKSI FILE PDF / DOCX / TXT KE TEXTAREA]
-// =============================================================================
-async function handleExtractFileToTextarea(inputEl, targetTextareaId) {
-  const file = inputEl?.files?.[0];
-  if (!file) return;
-  const target = el(targetTextareaId);
-  if (!target) return;
-
-  const ext = file.name.split(".").pop().toLowerCase();
-  showToast(`Membaca file ${file.name}...`, "info");
-
-  try {
-    let text = "";
-    if (ext === "txt") {
-      text = await file.text();
-    } else if (ext === "pdf") {
-      if (!window.pdfjsLib) throw new Error("Library PDF.js belum termuat.");
-      const arrayBuf = await file.arrayBuffer();
-      const pdf = await window.pdfjsLib.getDocument({ data: arrayBuf }).promise;
-      const pages = [];
-      for (let p = 1; p <= pdf.numPages; p++) {
-        const page = await pdf.getPage(p);
-        const content = await page.getTextContent();
-        pages.push(content.items.map((it) => it.str).join(" "));
-      }
-      text = pages.join("\n\n");
-    } else if (ext === "docx") {
-      if (!window.mammoth) throw new Error("Library Mammoth.js belum termuat.");
-      const arrayBuf = await file.arrayBuffer();
-      const res = await window.mammoth.extractRawText({ arrayBuffer: arrayBuf });
-      text = res.value || "";
+function getMapelSettings(mapelId) {
+  const m = mapelData.find((x) => x.id === mapelId);
+  const localMap = getLocalJson("kdp_mapel_extra", {});
+  const extra = localMap[mapelId] || {};
+  const jpm = Number(m?.jp_per_minggu || 2);
+  let jpp = Number(m?.jp_per_pertemuan || extra.jp_per_pertemuan || 0);
+  if (!jpp || jpp <= 0) {
+    // Deteksi cerdas dari jadwal guru bila ada
+    const sched = jadwalData.filter((j) => j.mapel_id === mapelId);
+    if (sched.length) {
+      jpp = Math.round(sched.reduce((a, b) => a + Number(b.jumlah_jam || 0), 0) / sched.length);
     } else {
-      throw new Error("Format didukung: .pdf, .docx, atau .txt");
+      // Fallback realistis (misal IPAS 6 JP/mg -> 3 JP/pertemuan, bukan 6!)
+      jpp = jpm === 6 ? 3 : jpm >= 4 && jpm % 2 === 0 ? 2 : Math.min(jpm, 3);
     }
-
-    target.value = text.trim();
-    showToast("Teks file berhasil diekstrak!");
-  } catch (err) {
-    showToast(`Gagal membaca file: ${err.message}`, "error");
-  } finally {
-    inputEl.value = "";
   }
+  const mnt = Number(m?.menit_per_jp || extra.menit_per_jp || 45);
+  const pola = String(m?.pola_pertemuan || extra.pola_pertemuan || "").trim();
+  return { jpm, jpp: Math.max(1, jpp), mnt: Math.max(25, mnt), pola };
 }
 
-// =============================================================================
-// [AUTH & NAVIGASI UTAMA]
-// =============================================================================
+function saveMapelExtraLocal(mapelId, extra) {
+  const localMap = getLocalJson("kdp_mapel_extra", {});
+  localMap[mapelId] = { ...(localMap[mapelId] || {}), ...extra };
+  setLocalJson("kdp_mapel_extra", localMap);
+}
+
+// Hitung pola distribusi pertemuan yang akurat (mendukung sisa & pola tidak merata)
+function hitungDistribusiPertemuan(totalJp, jpPerPertemuan, menitPerJp, polaStr = "", manualPertemuan = null) {
+  totalJp = Math.max(1, Number(totalJp) || 1);
+  jpPerPertemuan = Math.max(1, Number(jpPerPertemuan) || 1);
+  menitPerJp = Math.max(25, Number(menitPerJp) || 45);
+
+  const polaArr = String(polaStr || "")
+    .split(/[,\s;+]+/)
+    .map((x) => Number(x))
+    .filter((n) => n > 0 && Number.isFinite(n));
+
+  let seq = [];
+  if (polaArr.length > 0 && !manualPertemuan) {
+    let sisa = totalJp;
+    let i = 0;
+    while (sisa > 0 && seq.length < 100) {
+      const ambil = Math.min(sisa, polaArr[i % polaArr.length]);
+      seq.push(ambil);
+      sisa -= ambil;
+      i++;
+    }
+  } else if (manualPertemuan && manualPertemuan > 0) {
+    const n = Math.max(1, Math.round(manualPertemuan));
+    const base = Math.floor(totalJp / n);
+    const rem = totalJp - base * n;
+    for (let i = 0; i < n; i++) {
+      seq.push(i < rem ? base + 1 : base);
+    }
+  } else {
+    let sisa = totalJp;
+    while (sisa > 0 && seq.length < 100) {
+      const ambil = Math.min(sisa, jpPerPertemuan);
+      seq.push(ambil);
+      sisa -= ambil;
+    }
+  }
+
+  const totalMenit = totalJp * menitPerJp;
+  const maxJp = Math.max(...seq);
+  const minJp = Math.min(...seq);
+  const rataJp = totalJp / seq.length;
+  const rataMenit = totalMenit / seq.length;
+
+  // Buat ringkasan teks rapi
+  const freqMap = {};
+  seq.forEach((v) => { freqMap[v] = (freqMap[v] || 0) + 1; });
+  const parts = Object.entries(freqMap).map(
+    ([jp, cnt]) => `${cnt} pertemuan @ ${jp} JP (${Number(jp) * menitPerJp} menit)`
+  );
+  const rincianBaris = seq
+    .map((jp, idx) => `- Pertemuan ${idx + 1}: ${jp} JP (${jp * menitPerJp} menit)`)
+    .join("\n");
+
+  return {
+    seq,
+    jumlahPertemuan: seq.length,
+    totalMenit,
+    maxJp,
+    minJp,
+    maxMenit: maxJp * menitPerJp,
+    rataJp,
+    rataMenit,
+    ringkasan: parts.join(" + "),
+    rincianBaris,
+    polaArr,
+  };
+}
+
+function formatFrekuensiMinggu(jpm, jpp, polaStr = "") {
+  const polaArr = String(polaStr || "")
+    .split(/[,\s;+]+/)
+    .map((x) => Number(x))
+    .filter((n) => n > 0 && Number.isFinite(n));
+  if (polaArr.length > 0) {
+    return `${polaArr.length}× pertemuan/minggu (pola ${polaArr.join("+")} JP)`;
+  }
+  const f = jpm / Math.max(1, jpp);
+  if (Math.abs(f - Math.round(f)) < 0.01) {
+    return `${Math.round(f)}× pertemuan/minggu`;
+  }
+  return `±${f.toFixed(1)}× pertemuan/minggu`;
+}
+
+// =====================================================================
+// AUTH & NAVIGASI
+// =====================================================================
 function switchAuthMode(mode) {
   authMode = mode;
-  const isReg = mode === "register";
-  const tabLogin = el("tab-login");
-  const tabReg = el("tab-register");
-  const namaField = el("nama-field");
-  const submitBtn = el("auth-submit-btn");
-
-  if (tabLogin && tabReg) {
-    tabLogin.className = !isReg
-      ? "py-2 text-sm font-semibold rounded-lg bg-white text-emerald-700 shadow-sm transition"
-      : "py-2 text-sm font-semibold rounded-lg text-slate-600 hover:text-slate-900 transition";
-    tabReg.className = isReg
-      ? "py-2 text-sm font-semibold rounded-lg bg-white text-emerald-700 shadow-sm transition"
-      : "py-2 text-sm font-semibold rounded-lg text-slate-600 hover:text-slate-900 transition";
+  const tabL = document.getElementById("tab-login");
+  const tabR = document.getElementById("tab-register");
+  const namaField = document.getElementById("nama-field");
+  const btn = document.getElementById("auth-submit-btn");
+  if (mode === "login") {
+    tabL.className = "py-2 text-sm font-semibold rounded-lg bg-white text-emerald-700 shadow-sm transition";
+    tabR.className = "py-2 text-sm font-semibold rounded-lg text-slate-600 hover:text-slate-900 transition";
+    namaField.classList.add("hidden");
+    btn.querySelector("span").textContent = "Masuk ke Aplikasi";
+  } else {
+    tabR.className = "py-2 text-sm font-semibold rounded-lg bg-white text-emerald-700 shadow-sm transition";
+    tabL.className = "py-2 text-sm font-semibold rounded-lg text-slate-600 hover:text-slate-900 transition";
+    namaField.classList.remove("hidden");
+    btn.querySelector("span").textContent = "Daftar Akun Guru";
   }
-  if (namaField) namaField.classList.toggle("hidden", !isReg);
-  if (el("auth-nama")) el("auth-nama").required = isReg;
-  if (submitBtn) {
-    submitBtn.innerHTML = isReg
-      ? `<span>Daftar Akun Baru</span><i data-lucide="user-plus" class="w-4 h-4"></i>`
-      : `<span>Masuk ke Aplikasi</span><i data-lucide="arrow-right" class="w-4 h-4"></i>`;
-  }
-  refreshIcons();
 }
 
-el("auth-form")?.addEventListener("submit", async (e) => {
+document.getElementById("auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!checkSupabaseKeyReady()) return;
-
-  const email = el("auth-email")?.value?.trim() || "";
-  const password = el("auth-password")?.value || "";
-  const nama = el("auth-nama")?.value?.trim() || "";
-  const btn = el("auth-submit-btn");
-  if (btn) btn.disabled = true;
-
+  if (SUPABASE_ANON_KEY.includes("TEMPEL_SUPABASE")) {
+    return showToast("Harap isi SUPABASE_ANON_KEY Bapak di baris ke-6 file app.js!", "error");
+  }
+  const email = document.getElementById("auth-email").value.trim();
+  const password = document.getElementById("auth-password").value;
+  const nama = document.getElementById("auth-nama").value.trim();
+  const btn = document.getElementById("auth-submit-btn");
+  btn.disabled = true;
   try {
     if (authMode === "register") {
-      const { data, error } = await supabaseClient.auth.signUp({
+      const { error } = await supabaseClient.auth.signUp({
         email,
         password,
-        options: { data: { nama_lengkap: nama } },
+        options: { data: { nama: nama || email.split("@")[0] } },
       });
       if (error) throw error;
-      if (data?.user) {
-        showToast("Akun berhasil dibuat! Mengarahkan ke aplikasi...");
-        await onUserSignedIn(data.user);
-      } else {
-        showToast("Pendaftaran berhasil. Silakan login.");
-        switchAuthMode("login");
-      }
+      showToast("Akun berhasil dibuat! Silakan masuk.");
+      switchAuthMode("login");
     } else {
       const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
       if (error) throw error;
-      await onUserSignedIn(data.user);
+      currentUser = data.user;
+      await initApp();
     }
   } catch (err) {
     showToast(err.message || "Gagal autentikasi.", "error");
   } finally {
-    if (btn) btn.disabled = false;
+    btn.disabled = false;
   }
 });
 
 async function handleLogout() {
-  if (supabaseClient) await supabaseClient.auth.signOut();
+  if (!confirm("Keluar dari Kotak Digital Pak El?")) return;
+  await supabaseClient.auth.signOut();
   currentUser = null;
-  el("app-section")?.classList.add("hidden");
-  el("auth-section")?.classList.remove("hidden");
-  showToast("Berhasil keluar.", "info");
+  document.getElementById("app-section").classList.add("hidden");
+  document.getElementById("auth-section").classList.remove("hidden");
 }
 
-function toggleMobileSidebar(open) {
-  const sidebar = el("sidebar");
-  const backdrop = el("sidebar-backdrop");
-  if (!sidebar || !backdrop) return;
+function toggleSidebar(open) {
+  const sb = document.getElementById("sidebar");
+  const ov = document.getElementById("mobile-overlay");
   if (open) {
-    sidebar.classList.remove("-translate-x-full");
-    backdrop.classList.remove("hidden");
+    sb.classList.remove("-translate-x-full");
+    ov.classList.remove("hidden");
   } else {
-    sidebar.classList.add("-translate-x-full");
-    backdrop.classList.add("hidden");
+    sb.classList.add("-translate-x-full");
+    ov.classList.add("hidden");
   }
 }
 
 const VIEW_META = {
-  dashboard: ["Dashboard", "Ringkasan perencanaan & kegiatan mengajar Anda"],
-  mapel: ["1. Mapel & Dokumen CP", "Kelola mata pelajaran beserta teks Capaian Pembelajaran"],
-  kaldik: ["2. Kaldik & Jadwal Guru", "Atur kalender pendidikan dan jadwal jam mengajar"],
-  rpe: ["3. Rincian Pekan Efektif (RPE)", "Hitung pekan efektif dan alokasi JP semester"],
-  atp: ["4. Alur Tujuan Pembelajaran (ATP)", "Analisis CP ke TP linier dengan progresi SOLO"],
-  prota: ["5. Prota & Promes", "Susun program tahunan & semester (4/5 minggu dinamis)"],
-  rpp: ["6. Modul Ajar / RPP (PPM)", "Format M5.LK2 & Checklist Verifikasi LK 2 / LK 3"],
-  lkpd: ["7. Generator LKPD", "Lembar kerja peserta didik selaras ATP & RPP"],
-  asesmen: ["8. Asesmen & ExamView", "Kisi-kisi, kartu soal & naskah siap impor ExamView"],
-  jurnal: ["Jurnal Mengajar Harian", "Catatan KBM, refleksi, ekspor CSV & cetak PDF"],
-  absensi: ["Absensi Siswa", "Daftar peserta didik & presensi harian kelas"],
-  nilai: ["Nilai & Leger", "Rekap penilaian formatif/sumatif & indikator KKTP"],
-  arsip: ["Arsip Dokumen", "Kumpulan seluruh perangkat ajar tersimpan"],
-  profil: ["Profil & Kop Surat", "Identitas sekolah, tanda tangan & gambar kop resmi"],
+  dashboard: ["Dashboard & Statistik", "Rangkuman administrasi, jadwal hari ini, dan progres kurikulum Anda"],
+  mapel: ["1. Mapel & Dokumen CP", "Kelola identitas mata pelajaran, JP/minggu, JP/pertemuan, dan dokumen CP"],
+  kaldik: ["2. Kaldik & Jadwal Guru", "Tautan Google Drive Kaldik dan jadwal mengajar per pertemuan"],
+  rpe: ["3. Rincian Pekan Efektif (RPE)", "Perhitungan pekan efektif, JP efektif, dan estimasi pertemuan"],
+  atp: ["4. ATP (Taksonomi SOLO)", "Diagram alur flowchart dan matriks 7 kolom yang bebas diedit"],
+  prota: ["5. Prota & Promes", "Kondisikan JP per TP dan susun matriks mingguan Program Semester"],
+  rpp: ["6. Modul Ajar / RPP", "Pembelajaran Mendalam tersinkron JP Prosem & JP tiap pertemuan"],
+  lkpd: ["7. Generator LKPD", "Lembar Kerja Peserta Didik turunan langsung dari Modul Ajar / RPP"],
+  asesmen: ["8. Asesmen & Kisi-kisi", "Paket soal multi-bentuk lengkap dengan kisi-kisi & KKTP"],
+  jurnal: ["Jurnal Mengajar & Foto", "Catatan KBM harian terhubung ATP dengan link foto bukti Google Drive"],
+  absensi: ["Absensi & Data Siswa", "Daftar peserta didik dan presensi klik cepat H/S/I/A"],
+  nilai: ["Pengolahan & Analisis Nilai", "Leger nilai kelas, deteksi ketuntasan KKTP, dan analisis AI"],
+  profil: ["Profil & Kop Surat Gambar", "Atur identitas sekolah, Kepala Sekolah, dan unggah kop surat gambar"],
 };
 
-function switchView(viewName) {
-  currentView = viewName;
-  document.querySelectorAll(".view-section").forEach((sec) => sec.classList.add("hidden"));
-  const target = el(`view-${viewName}`);
+function switchView(name) {
+  document.querySelectorAll(".view-section").forEach((s) => s.classList.add("hidden"));
+  const target = document.getElementById(`view-${name}`);
   if (target) target.classList.remove("hidden");
 
-  document.querySelectorAll(".nav-item").forEach((btn) => {
-    const active = btn.id === `nav-${viewName}`;
-    if (btn.id === "nav-dashboard") {
-      btn.className = active
-        ? "nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-semibold bg-emerald-50 text-emerald-700 transition"
-        : "nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition";
-    } else {
-      btn.className = active
-        ? "nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700 transition"
-        : "nav-item w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-100 transition";
-    }
-  });
+  document.querySelectorAll(".nav-item").forEach((b) => b.classList.remove("nav-active"));
+  const nav = document.getElementById(`nav-${name}`);
+  if (nav) nav.classList.add("nav-active");
 
-  const meta = VIEW_META[viewName] || ["Kotak Digital Pak El", ""];
-  setText("header-page-title", meta[0]);
-  setText("header-page-subtitle", meta[1]);
-  toggleMobileSidebar(false);
+  const meta = VIEW_META[name] || [name, ""];
+  document.getElementById("topbar-title").textContent = meta[0];
+  document.getElementById("topbar-subtitle").textContent = meta[1];
 
-  // Hook inisialisasi tiap halaman
-  if (viewName === "dashboard") renderDashboard();
-  if (viewName === "prota") {
-    renderPengaturanMingguBulan();
-    onSelectProtaMapel();
-  }
-  if (viewName === "rpp") {
-    muatOpsiMapelModulAjar();
-    renderChecklistKesiapanLK();
-  }
-  if (viewName === "lkpd") {
-    populateTahap7Dropdowns();
-    if (el("lkpd-mapel-id")?.value) onSelectLKPDMapel();
-  }
-  if (viewName === "asesmen") {
-    populateTahap7Dropdowns();
-    if (el("asesmen-mapel-id")?.value) onSelectAsesmenMapel();
-  }
-  if (viewName === "arsip") renderArsipList();
-  if (viewName === "absensi") renderAbsensiTable();
-  if (viewName === "nilai") renderNilaiTable();
-  refreshIcons();
+  toggleSidebar(false);
+
+  if (name === "dashboard") renderDashboard();
+  if (name === "rpe") updateRpeInfoWaktu();
+  if (name === "atp") renderAtpView();
+  if (name === "prota") renderProtaJpEditor();
+  if (name === "rpp") { populateRppTpSelect(); recalcRppWaktu("init"); }
+  if (name === "lkpd") onLkpdMapelChange();
+  if (name === "asesmen") onAsesmenMapelChange();
+  if (name === "jurnal") renderJurnalTable();
+  if (name === "absensi") renderAbsensiTable();
+  if (name === "nilai") renderNilaiTable();
+
+  if (window.lucide) window.lucide.createIcons();
 }
 
-async function onUserSignedIn(user) {
-  currentUser = user;
-  el("auth-section")?.classList.add("hidden");
-  el("app-section")?.classList.remove("hidden");
-
-  const displayName = user?.user_metadata?.nama_lengkap || user?.email || "Guru";
-  setText("user-display-name", displayName);
-  setText("user-display-email", user?.email || "");
-
-  // Set default tanggal hari ini
-  const today = new Date().toISOString().slice(0, 10);
-  if (el("jurnal-tanggal") && !el("jurnal-tanggal").value) el("jurnal-tanggal").value = today;
-  if (el("absensi-tanggal") && !el("absensi-tanggal").value) el("absensi-tanggal").value = today;
-
-  await reloadAllData();
+// =====================================================================
+// INISIALISASI & LOAD SEMUA DATA
+// =====================================================================
+async function initApp() {
+  document.getElementById("auth-section").classList.add("hidden");
+  document.getElementById("app-section").classList.remove("hidden");
+  const displayName = currentUser.user_metadata?.nama || currentUser.email?.split("@")[0] || "Guru";
+  document.getElementById("sidebar-user-name").textContent = displayName;
+  document.getElementById("dash-greeting").textContent = `Selamat datang, ${displayName}!`;
+  setDefaultDates();
+  prosemSyncCache = getLocalJson("kdp_prosem_sync", {});
+  await refreshAllData();
   switchView("dashboard");
 }
 
-// =============================================================================
-// [PEMUATAN DATA UTAMA — AMAN TERHADAP TABEL OPSIONAL]
-// =============================================================================
-async function reloadAllData() {
-  if (!currentUser || !supabaseClient) return;
-  const warnings = [];
+async function refreshAllData() {
+  try {
+    await Promise.all([
+      fetchProfil(),
+      fetchMapel(),
+      fetchKaldik(),
+      fetchJadwal(),
+      fetchAtp(),
+      fetchPerangkat(),
+      fetchJurnal(),
+      fetchSiswa(),
+      fetchAbsensi(),
+      fetchAllNilaiForDash(),
+    ]);
+    syncAllProsemCacheFromPerangkat();
+    populateAllMapelDropdowns();
+    populateJurnalTpDropdown();
+    updateProgressBadges();
+    renderJadwalTable();
+    renderRpeHistory();
+    renderProtaHistory();
+    renderRppHistory();
+    renderLkpdHistory();
+    renderAsesmenHistory();
+    renderDashboard();
+    if (window.lucide) window.lucide.createIcons();
+  } catch (err) {
+    console.error(err);
+    showToast("Sebagian data gagal dimuat: " + (err.message || err), "warning");
+  }
+}
 
-  // 1. Profil Sekolah
-  try {
-    const { data, error } = await supabaseClient
-      .from("profil_sekolah")
-      .select("*")
-      .eq("user_id", currentUser.id)
-      .maybeSingle();
-    if (error && error.code !== "PGRST116") throw error;
-    profilSekolah = data || null;
-    kopSuratBase64 = profilSekolah?.kop_gambar || "";
-    hydrateProfilForm();
-  } catch (e) {
-    warnings.push("profil_sekolah");
+async function fetchProfil() {
+  const { data } = await supabaseClient.from("profil_sekolah").select("*").eq("user_id", currentUser.id).maybeSingle();
+  profilData = data || null;
+  if (profilData) {
+    document.getElementById("sidebar-school-name").textContent = profilData.nama_sekolah || "Sekolah belum diisi";
+    document.getElementById("profil-nama-sekolah").value = profilData.nama_sekolah || "";
+    document.getElementById("profil-alamat").value = profilData.alamat_sekolah || "";
+    document.getElementById("profil-nip-guru").value = profilData.nip_guru || "";
+    document.getElementById("profil-nama-kepsek").value = profilData.nama_kepsek || "";
+    document.getElementById("profil-nip-kepsek").value = profilData.nip_kepsek || "";
+    document.getElementById("profil-kop-base64").value = profilData.kop_gambar || "";
+    renderKopPreview(profilData.kop_gambar || "");
   }
+}
 
-  // 2. Mata Pelajaran
-  try {
-    const { data, error } = await supabaseClient
-      .from("mata_pelajaran")
-      .select("*")
-      .eq("user_id", currentUser.id)
-      .order("created_at", { ascending: true });
-    if (error) throw error;
-    mapelList = data || [];
-  } catch (e) {
-    warnings.push("mata_pelajaran");
-    mapelList = [];
-  }
+async function fetchMapel() {
+  const { data, error } = await supabaseClient.from("mata_pelajaran").select("*").order("created_at", { ascending: true });
+  if (error) { console.warn("mata_pelajaran:", error.message); return; }
+  mapelData = data || [];
+  renderMapelList();
+}
 
-  // 3. Kaldik (fallback localStorage bila tabel belum ada)
-  try {
-    const { data, error } = await supabaseClient
-      .from("kaldik")
-      .select("*")
-      .eq("user_id", currentUser.id)
-      .order("created_at", { ascending: false });
-    if (error) throw error;
-    kaldikList = data || [];
-  } catch {
-    kaldikList = readLocalStore("kaldik", []);
-  }
-
-  // 4. Jadwal Guru
-  try {
-    const { data, error } = await supabaseClient
-      .from("jadwal_guru")
-      .select("*")
-      .eq("user_id", currentUser.id)
-      .order("hari", { ascending: true });
-    if (error) throw error;
-    jadwalList = data || [];
-  } catch {
-    warnings.push("jadwal_guru");
-    jadwalList = [];
-  }
-
-  // 5. Semua ATP TP (untuk Dashboard, Jurnal quick fill, & Cek Prota)
-  try {
-    const { data, error } = await supabaseClient
-      .from("atp_tp")
-      .select("*")
-      .eq("user_id", currentUser.id)
-      .order("urutan", { ascending: true });
-    if (error) throw error;
-    allATPList = data || [];
-  } catch {
-    warnings.push("atp_tp");
-    allATPList = [];
-  }
-
-  // 6. Dokumen Perangkat
-  try {
-    const { data, error } = await supabaseClient
-      .from("dokumen_perangkat")
-      .select("*")
-      .eq("user_id", currentUser.id)
-      .order("created_at", { ascending: false });
-    if (error) throw error;
-    dokumenList = data || [];
-  } catch {
-    warnings.push("dokumen_perangkat");
-    dokumenList = [];
-  }
-
-  // 7. Jurnal Mengajar
-  try {
-    const { data, error } = await supabaseClient
-      .from("jurnal_mengajar")
-      .select("*")
-      .eq("user_id", currentUser.id)
-      .order("tanggal", { ascending: false });
-    if (error) throw error;
-    jurnalList = data || [];
-  } catch {
-    warnings.push("jurnal_mengajar");
-    jurnalList = [];
-  }
-
-  // 8. Siswa, Absensi & Nilai (fallback localStorage bila tabel belum dibuat)
-  try {
-    const { data, error } = await supabaseClient
-      .from("data_siswa")
-      .select("*")
-      .eq("user_id", currentUser.id)
-      .order("nama", { ascending: true });
-    if (error) throw error;
-    siswaList = data || [];
-  } catch {
-    siswaList = readLocalStore("data_siswa", []);
-  }
-  try {
-    const { data, error } = await supabaseClient
-      .from("absensi_siswa")
-      .select("*")
-      .eq("user_id", currentUser.id);
-    if (error) throw error;
-    absensiList = data || [];
-  } catch {
-    absensiList = readLocalStore("absensi_siswa", []);
-  }
-  try {
-    const { data, error } = await supabaseClient
-      .from("nilai_siswa")
-      .select("*")
-      .eq("user_id", currentUser.id)
-      .order("created_at", { ascending: false });
-    if (error) throw error;
-    nilaiList = data || [];
-  } catch {
-    nilaiList = readLocalStore("nilai_siswa", []);
-  }
-
-  // Sinkronisasi seluruh UI & dropdown
-  renderMapelGrid();
+async function fetchKaldik() {
+  const { data, error } = await supabaseClient.from("dokumen_kaldik").select("*").order("created_at", { ascending: false });
+  if (error) { console.warn("dokumen_kaldik:", error.message); return; }
+  kaldikData = data || [];
   renderKaldikList();
-  renderJadwalList();
-  syncMapelDropdowns();
-  syncKaldikDropdowns();
-  populateJurnalCPDropdown();
-  renderJurnalTable();
-  populateSiswaDropdowns();
+}
+
+async function fetchJadwal() {
+  const { data, error } = await supabaseClient.from("jadwal_guru").select("*").order("created_at", { ascending: true });
+  if (error) { console.warn("jadwal_guru:", error.message); return; }
+  jadwalData = data || [];
+}
+
+async function fetchAtp() {
+  const { data, error } = await supabaseClient.from("atp_tp").select("*").order("urutan", { ascending: true }).order("created_at", { ascending: true });
+  if (error) { console.warn("atp_tp:", error.message); return; }
+  atpData = data || [];
+}
+
+async function fetchPerangkat() {
+  const { data, error } = await supabaseClient.from("dokumen_perangkat").select("*").order("created_at", { ascending: false });
+  if (error) { console.warn("dokumen_perangkat:", error.message); return; }
+  perangkatData = data || [];
+}
+
+async function fetchJurnal() {
+  const { data, error } = await supabaseClient.from("jurnal_mengajar").select("*").order("tanggal", { ascending: false });
+  if (error) { console.warn("jurnal_mengajar:", error.message); return; }
+  jurnalData = data || [];
+}
+
+async function fetchSiswa() {
+  const { data, error } = await supabaseClient.from("data_siswa").select("*").order("kelas").order("nama_siswa");
+  if (error) { console.warn("data_siswa:", error.message); return; }
+  siswaData = data || [];
+  const kelasUnik = [...new Set(siswaData.map((s) => s.kelas))];
+  const opt = `<option value="">Semua Kelas</option>` + kelasUnik.map((k) => `<option value="${escapeHTML(k)}">${escapeHTML(k)}</option>`).join("");
+  document.getElementById("absensi-filter-kelas").innerHTML = opt;
+  document.getElementById("nilai-filter-kelas").innerHTML = opt;
+}
+
+async function fetchAbsensi() {
+  const tgl = document.getElementById("absensi-tanggal").value || new Date().toISOString().slice(0, 10);
+  const { data } = await supabaseClient.from("absensi_siswa").select("*").eq("tanggal", tgl);
+  absensiAllToday = data || [];
+  absensiMap = {};
+  absensiAllToday.forEach((r) => { absensiMap[r.siswa_id] = r.status; });
   renderAbsensiTable();
-  renderNilaiTable();
-  renderArsipList();
-  renderDashboard();
-  refreshIcons();
-
-  if (warnings.length) {
-    showToast(`Sebagian tabel belum terbaca: ${warnings.join(", ")}. Pastikan tabel & RLS sudah aktif.`, "warning");
-  }
 }
 
-async function refreshPlanningProgress() {
-  if (!currentUser || !supabaseClient) return;
+async function fetchAllNilaiForDash() {
+  const { data } = await supabaseClient.from("nilai_siswa").select("*");
+  nilaiAllData = data || [];
+  const mapel = document.getElementById("nilai-mapel").value.trim();
+  nilaiMap = {};
+  nilaiAllData.filter((r) => !mapel || r.mata_pelajaran === mapel).forEach((r) => {
+    nilaiMap[r.siswa_id] = r;
+  });
+}
+
+// =====================================================================
+// PROSEM <-> RPP SYNC ENGINE (KOMENTAR JSON + PARSER HTML + LOCALSTORAGE)
+// =====================================================================
+function extractEmbeddedProsemJson(html) {
+  const m = String(html || "").match(/<!--\s*PROSEM_SYNC_JSON:([\s\S]*?)-->/);
+  if (!m) return null;
   try {
-    const { data } = await supabaseClient
-      .from("dokumen_perangkat")
-      .select("*")
-      .eq("user_id", currentUser.id)
-      .order("created_at", { ascending: false });
-    dokumenList = data || [];
-  } catch {
-    // Abaikan error sementara
+    const parsed = JSON.parse(m[1].trim());
+    return Array.isArray(parsed) ? parsed : null;
+  } catch (_) {
+    return null;
   }
-  renderDashboard();
-  renderArsipList();
 }
 
-function syncMapelDropdowns() {
-  const options = mapelList
-    .map((m) => {
-      const label = [m.nama_mapel || "-", m.kelas ? `Kelas ${m.kelas}` : "", m.fase ? `Fase ${m.fase}` : ""]
-        .filter(Boolean)
-        .join(" • ");
-      return `<option value="${escapeHTML(String(m.id))}">${escapeHTML(label)}</option>`;
-    })
-    .join("");
+function stripEmbeddedProsemJson(html) {
+  return String(html || "").replace(/<!--\s*PROSEM_SYNC_JSON:[\s\S]*?-->/g, "").trim();
+}
 
-  [
-    "jadwal-mapel-id",
-    "rpe-mapel-id",
-    "atp-mapel-id",
-    "prota-mapel-id",
-    "modul-mapel",
-    "lkpd-mapel-id",
-    "asesmen-mapel-id",
-  ].forEach((id) => {
-    const sel = el(id);
-    if (!sel) return;
-    const prev = sel.value;
-    sel.innerHTML = `<option value="">-- Pilih Mata Pelajaran --</option>${options}`;
-    if (prev && mapelList.some((m) => String(m.id) === String(prev))) sel.value = prev;
+function embedProsemJson(html, mapArray) {
+  const clean = stripEmbeddedProsemJson(html);
+  const safeJson = JSON.stringify(mapArray).replace(/-->/g, "");
+  return `${clean}\n<!-- PROSEM_SYNC_JSON:${safeJson} -->`;
+}
+
+// Parse tabel HTML Prosem lama (tanpa komentar JSON) secara cerdas
+function parseProsemJPFromHtml(html) {
+  const result = {};
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(stripEmbeddedProsemJson(html), "text/html");
+    const tables = Array.from(doc.querySelectorAll("table"));
+
+    tables.forEach((tbl) => {
+      const rows = Array.from(tbl.querySelectorAll("tr"));
+      if (rows.length < 2) return;
+
+      // Cari index kolom JP dari header
+      let jpColIdx = -1;
+      let isPromesTable = false;
+      rows.slice(0, 3).forEach((r) => {
+        const cells = Array.from(r.querySelectorAll("th,td"));
+        cells.forEach((c, idx) => {
+          const txt = c.textContent.trim().toLowerCase();
+          if (txt.includes("alokasi") || txt === "jp" || txt.includes("jml jp") || txt.includes("jumlah jp")) {
+            jpColIdx = idx;
+          }
+          if (txt === "m1" || txt === "m2" || txt.includes("juli") || txt.includes("januari")) {
+            isPromesTable = true;
+          }
+        });
+      });
+
+      rows.forEach((r) => {
+        const rowTxt = r.textContent || "";
+        const mKode = rowTxt.match(/TP[-_\s]*0*(\d+)/i);
+        if (!mKode) return;
+        const kode = `TP-${String(Number(mKode[1])).padStart(2, "0")}`;
+        const cells = Array.from(r.querySelectorAll("td,th")).map((c) => c.textContent.trim());
+
+        let foundJp = null;
+        if (jpColIdx >= 0 && cells[jpColIdx]) {
+          const jm = cells[jpColIdx].match(/(\d+(?:\.\d+)?)/);
+          if (jm) foundJp = Math.round(Number(jm[1]));
+        }
+
+        // Jika tabel Promes (banyak kolom M1..M5), jumlahkan isi angka minggu jika ada pola "3", "3+3", dll.
+        let sumWeeks = 0;
+        let activeCells = 0;
+        if (isPromesTable) {
+          cells.forEach((c, idx) => {
+            if (idx <= Math.max(jpColIdx, 2)) return;
+            const clean = c.replace(/\s/g, "");
+            if (/^\d+(\+\d+)*$/.test(clean)) {
+              const vals = clean.split("+").map(Number);
+              const s = vals.reduce((a, b) => a + b, 0);
+              if (s > 0 && s <= 24) {
+                sumWeeks += s;
+                activeCells += vals.length;
+              }
+            }
+          });
+        }
+
+        if (sumWeeks > 0) {
+          // Prioritaskan hasil penjumlahan sel minggu di Promes!
+          result[kode] = {
+            jp_prosem: sumWeeks,
+            pertemuan_prosem: activeCells > 0 ? activeCells : null,
+            source: "Tabel Promes HTML",
+          };
+        } else if (foundJp && foundJp > 0 && !result[kode]) {
+          result[kode] = {
+            jp_prosem: foundJp,
+            pertemuan_prosem: null,
+            source: "Tabel Prota HTML",
+          };
+        }
+      });
+    });
+  } catch (err) {
+    console.warn("parseProsemJPFromHtml error:", err);
+  }
+  return result;
+}
+
+function syncAllProsemCacheFromPerangkat() {
+  const fresh = { ...getLocalJson("kdp_prosem_sync", {}) };
+  // Urutkan dokumen terlama ke terbaru supaya yang terbaru menimpa yang lama
+  const protaDocs = [...perangkatData]
+    .filter((d) => d.jenis_dokumen === "PROTA_PROMES" && d.mapel_id)
+    .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+
+  protaDocs.forEach((doc) => {
+    const mid = doc.mapel_id;
+    const embedded = extractEmbeddedProsemJson(doc.konten_html);
+    if (!fresh[mid]) fresh[mid] = {};
+    if (embedded && embedded.length) {
+      embedded.forEach((it, idx) => {
+        const kode = normalizeKodeTp(it.kode_tp, idx);
+        if (Number(it.jp_prosem) > 0) {
+          fresh[mid][kode] = {
+            jp_prosem: Number(it.jp_prosem),
+            pertemuan_prosem: Number(it.pertemuan_prosem) || null,
+            catatan: it.catatan || "Tersinkron dari Prosem tersimpan",
+            source: "Prosem tersimpan",
+          };
+        }
+      });
+    } else {
+      // Fallback: parse tabel HTML Prosem
+      const parsed = parseProsemJPFromHtml(doc.konten_html);
+      Object.entries(parsed).forEach(([kode, obj]) => {
+        if (!fresh[mid][kode] && obj.jp_prosem > 0) {
+          fresh[mid][kode] = obj;
+        }
+      });
+    }
+  });
+  prosemSyncCache = fresh;
+  setLocalJson("kdp_prosem_sync", prosemSyncCache);
+}
+
+// Ambil JP efektif suatu TP (prioritas: atp_tp.jp_prosem -> prosemSyncCache -> atp_tp.alokasi_jp)
+function getEffectiveTpJp(tp) {
+  const kode = normalizeKodeTp(tp.kode_tp, 0);
+  const fromCol = Number(tp.jp_prosem);
+  if (fromCol > 0) {
+    return {
+      jp: fromCol,
+      source: "Prosem (Database)",
+      isSynced: true,
+      atpJp: Number(tp.alokasi_jp) || fromCol,
+      pertemuanProsem: Number(tp.pertemuan_prosem) || null,
+    };
+  }
+  const cacheEntry = prosemSyncCache[tp.mapel_id]?.[kode];
+  if (cacheEntry && Number(cacheEntry.jp_prosem) > 0) {
+    return {
+      jp: Number(cacheEntry.jp_prosem),
+      source: cacheEntry.source || "Prosem",
+      isSynced: true,
+      atpJp: Number(tp.alokasi_jp) || Number(cacheEntry.jp_prosem),
+      pertemuanProsem: Number(cacheEntry.pertemuan_prosem) || null,
+    };
+  }
+  const atpJp = Number(tp.alokasi_jp) || 6;
+  return {
+    jp: atpJp,
+    source: "ATP (Belum dikondisikan di Prosem)",
+    isSynced: false,
+    atpJp,
+    pertemuanProsem: null,
+  };
+}
+
+// Simpan mapel JP Prosem ke cache, komentar dokumen PROTA_PROMES terbaru, dan kolom atp_tp jika tersedia
+async function persistProsemSyncMap(mapelId, items) {
+  if (!prosemSyncCache[mapelId]) prosemSyncCache[mapelId] = {};
+  const mapList = [];
+  let dbColOk = true;
+
+  for (const it of items) {
+    const kode = normalizeKodeTp(it.kode_tp);
+    const jpVal = Number(it.jp_prosem) || 0;
+    const pertVal = Number(it.pertemuan_prosem) || null;
+    if (jpVal > 0) {
+      prosemSyncCache[mapelId][kode] = {
+        jp_prosem: jpVal,
+        pertemuan_prosem: pertVal,
+        catatan: it.catatan || "Dikondisikan Guru",
+        source: "Prosem (Tersinkron)",
+      };
+      mapList.push({
+        kode_tp: kode,
+        semester: it.semester || "Ganjil",
+        jp_prosem: jpVal,
+        pertemuan_prosem: pertVal,
+        catatan: it.catatan || "Dikondisikan Guru",
+      });
+    }
+    if (it.id && dbColOk) {
+      const { error } = await supabaseClient
+        .from("atp_tp")
+        .update({ jp_prosem: jpVal > 0 ? jpVal : null, pertemuan_prosem: pertVal })
+        .eq("id", it.id);
+      if (error && /column.*does not exist/i.test(error.message)) {
+        dbColOk = false;
+      } else if (!error) {
+        const idx = atpData.findIndex((t) => t.id === it.id);
+        if (idx >= 0) {
+          atpData[idx].jp_prosem = jpVal > 0 ? jpVal : null;
+          atpData[idx].pertemuan_prosem = pertVal;
+        }
+      }
+    }
+  }
+  setLocalJson("kdp_prosem_sync", prosemSyncCache);
+
+  // Sisipkan juga ke dokumen PROTA_PROMES terbaru agar tersinkron lintas perangkat!
+  const latestProta = perangkatData.find((d) => d.jenis_dokumen === "PROTA_PROMES" && d.mapel_id === mapelId);
+  if (latestProta && mapList.length) {
+    const updatedHtml = embedProsemJson(latestProta.konten_html, mapList);
+    const { error } = await supabaseClient
+      .from("dokumen_perangkat")
+      .update({ konten_html: updatedHtml })
+      .eq("id", latestProta.id);
+    if (!error) latestProta.konten_html = updatedHtml;
+  }
+}
+
+// =====================================================================
+// POPULATE DROPDOWNS & PROGRES 1-8
+// =====================================================================
+function populateAllMapelDropdowns() {
+  const opts = mapelData.length
+    ? mapelData
+        .map((m) => {
+          const st = getMapelSettings(m.id);
+          return `<option value="${m.id}">${escapeHTML(m.nama_mapel)} (${escapeHTML(m.fase)} • ${escapeHTML(m.kelas)} • ${st.jpm} JP/mg, ${st.jpp} JP/pert)</option>`;
+        })
+        .join("")
+    : `<option value="">-- Belum ada mapel (isi Submenu 1) --</option>`;
+
+  ["jadwal-mapel-id", "rpe-mapel-id", "atp-mapel-id", "prota-mapel-id", "rpp-mapel-id", "lkpd-mapel-id", "asesmen-mapel-id"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const prev = el.value;
+    el.innerHTML = opts;
+    if (prev && mapelData.some((m) => m.id === prev)) el.value = prev;
   });
 
-  populateTahap7Dropdowns();
+  // Dashboard filter
+  const dashSel = document.getElementById("dash-filter-mapel");
+  if (dashSel) {
+    const prev = dashSel.value;
+    dashSel.innerHTML =
+      `<option value="" class="text-slate-800">Semua Mata Pelajaran</option>` +
+      mapelData.map((m) => `<option value="${m.id}" class="text-slate-800">${escapeHTML(m.nama_mapel)} (${escapeHTML(m.kelas)})</option>`).join("");
+    if (prev && mapelData.some((m) => m.id === prev)) dashSel.value = prev;
+  }
+
+  populateRppTpSelect();
 }
 
-function syncKaldikDropdowns() {
-  const opts = kaldikList
-    .map(
-      (k) =>
-        `<option value="${escapeHTML(String(k.id))}">${escapeHTML(k.judul || k.nama_kaldik || "Kaldik")} (${escapeHTML(k.semester || "-")})</option>`
-    )
-    .join("");
-  ["rpe-kaldik-id", "prota-kaldik-id"].forEach((id) => {
-    const sel = el(id);
-    if (!sel) return;
-    const prev = sel.value;
-    sel.innerHTML = `<option value="">-- Gunakan Kaldik Standar / Manual --</option>${opts}`;
-    if (prev) sel.value = prev;
+function getPipelineStepsStatus(filterMapelId = "") {
+  const hasDoc = (jenis) =>
+    perangkatData.some((d) => d.jenis_dokumen === jenis && (!filterMapelId || d.mapel_id === filterMapelId));
+  const hasAtp = atpData.some((t) => !filterMapelId || t.mapel_id === filterMapelId);
+  const hasMapel = filterMapelId ? mapelData.some((m) => m.id === filterMapelId) : mapelData.length > 0;
+  const hasKaldikJadwal = kaldikData.length > 0 || jadwalData.some((j) => !filterMapelId || j.mapel_id === filterMapelId);
+
+  return [
+    { step: 1, key: "mapel", label: "Mapel & CP", done: hasMapel },
+    { step: 2, key: "kaldik", label: "Kaldik & Jadwal", done: hasKaldikJadwal },
+    { step: 3, key: "rpe", label: "RPE", done: hasDoc("RPE") },
+    { step: 4, key: "atp", label: "ATP", done: hasAtp },
+    { step: 5, key: "prota", label: "Prota & Promes", done: hasDoc("PROTA_PROMES") },
+    { step: 6, key: "rpp", label: "RPP / Modul Ajar", done: hasDoc("RPP") },
+    { step: 7, key: "lkpd", label: "LKPD", done: hasDoc("LKPD") },
+    { step: 8, key: "asesmen", label: "Asesmen", done: hasDoc("ASESMEN") },
+  ];
+}
+
+function updateProgressBadges() {
+  const steps = getPipelineStepsStatus("");
+  const doneCount = steps.filter((s) => s.done).length;
+  const pct = Math.round((doneCount / 8) * 100);
+
+  document.getElementById("sidebar-progress-text").textContent = `${doneCount} / 8`;
+  document.getElementById("sidebar-progress-bar").style.width = `${pct}%`;
+  const topBadge = document.getElementById("topbar-progress-badge");
+  if (topBadge) topBadge.querySelector("span").textContent = `${doneCount} / 8 (${pct}%)`;
+
+  steps.forEach((s) => {
+    const b = document.getElementById(`badge-step-${s.step}`);
+    if (!b) return;
+    if (s.done) {
+      b.className = "w-4 h-4 rounded bg-emerald-600 text-white flex items-center justify-center text-[10px] font-bold";
+      b.textContent = "✓";
+    } else {
+      b.className = "w-4 h-4 rounded border border-slate-300 flex items-center justify-center text-[10px]";
+      b.textContent = "";
+    }
   });
 }
 
-// =============================================================================
-// [DASHBOARD] STATISTIK, MATRIKS KELENGKAPAN & JADWAL HARI INI
-// =============================================================================
-function renderDashboard() {
-  const totalJP = jadwalList.reduce(
-    (s, j) => s + (Number(j.jumlah_jam) || Number(j.jumlah_jp) || 0),
-    0
-  );
-  const ymNow = new Date().toISOString().slice(0, 7);
-  const jurnalBulanIni = jurnalList.filter((j) => String(j.tanggal || "").startsWith(ymNow)).length;
-
-  setText("stat-total-mapel", String(mapelList.length));
-  setText("stat-total-jp", String(totalJP));
-  setText("stat-total-dokumen", String(dokumenList.length));
-  setText("stat-total-jurnal", String(jurnalBulanIni));
-
-  // Matriks Kelengkapan
-  const badge = (ok) =>
-    ok
-      ? `<span class="inline-flex w-5 h-5 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 font-bold">&#10003;</span>`
-      : `<span class="inline-flex w-5 h-5 items-center justify-center rounded-full bg-slate-100 text-slate-300">-</span>`;
-
-  if (!mapelList.length) {
-    setHTML(
-      "dashboard-matrix-tbody",
-      `<tr><td colspan="8" class="py-6 text-center text-slate-400">Belum ada mata pelajaran terdaftar.</td></tr>`
-    );
+// =====================================================================
+// VIEW 0: DASHBOARD & STATISTIK + CHART.JS
+// =====================================================================
+function setDashDoughnutMode(mode) {
+  dashDoughnutMode = mode;
+  const bd = document.getElementById("btn-chart-mode-doc");
+  const bh = document.getElementById("btn-chart-mode-hadir");
+  if (mode === "doc") {
+    bd.className = "px-2 py-1 rounded-md bg-white text-emerald-700 shadow-sm";
+    bh.className = "px-2 py-1 rounded-md text-slate-600";
+    document.getElementById("chart-distribusi-title").textContent = "Komposisi Dokumen AI";
   } else {
-    const rows = mapelList
-      .map((m) => {
-        const mId = String(m.id);
-        const hasCP = Boolean(m.isi_cp && m.isi_cp.trim().length > 20);
-        const hasRPE = dokumenList.some((d) => String(d.mapel_id) === mId && d.jenis_dokumen === "RPE");
-        const hasATP = allATPList.some((t) => String(t.mapel_id) === mId);
-        const hasProta = dokumenList.some((d) => String(d.mapel_id) === mId && d.jenis_dokumen === "PROTA_PROMES");
-        const hasRPP = dokumenList.some((d) => String(d.mapel_id) === mId && d.jenis_dokumen === "RPP");
-        const hasLKPD = dokumenList.some((d) => String(d.mapel_id) === mId && d.jenis_dokumen === "LKPD");
-        const hasAsesmen = dokumenList.some((d) => String(d.mapel_id) === mId && d.jenis_dokumen === "ASESMEN");
-        return `
-          <tr>
-            <td class="py-2.5 px-3 font-semibold text-slate-800">${escapeHTML(m.nama_mapel)} <span class="font-normal text-slate-400">(${escapeHTML(m.kelas || "-")})</span></td>
-            <td class="py-2.5 px-2 text-center">${badge(hasCP)}</td>
-            <td class="py-2.5 px-2 text-center">${badge(hasRPE)}</td>
-            <td class="py-2.5 px-2 text-center">${badge(hasATP)}</td>
-            <td class="py-2.5 px-2 text-center">${badge(hasProta)}</td>
-            <td class="py-2.5 px-2 text-center">${badge(hasRPP)}</td>
-            <td class="py-2.5 px-2 text-center">${badge(hasLKPD)}</td>
-            <td class="py-2.5 px-2 text-center">${badge(hasAsesmen)}</td>
-          </tr>`;
-      })
-      .join("");
-    setHTML("dashboard-matrix-tbody", rows);
+    bh.className = "px-2 py-1 rounded-md bg-white text-emerald-700 shadow-sm";
+    bd.className = "px-2 py-1 rounded-md text-slate-600";
+    document.getElementById("chart-distribusi-title").textContent = "Status Kehadiran Hari Ini";
+  }
+  renderDashboardCharts();
+}
+
+function renderDashboard() {
+  const filterMapelId = document.getElementById("dash-filter-mapel")?.value || "";
+  const now = new Date();
+  const hariList = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+  const bulanList = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+  const namaHari = hariList[now.getDay()];
+  document.getElementById("dash-date-now").textContent = `${namaHari}, ${now.getDate()} ${bulanList[now.getMonth()]} ${now.getFullYear()}`;
+  document.getElementById("dash-hari-ini-label").textContent = `Jadwal hari ${namaHari}`;
+
+  const fMapel = filterMapelId ? mapelData.filter((m) => m.id === filterMapelId) : mapelData;
+  const fAtp = filterMapelId ? atpData.filter((t) => t.mapel_id === filterMapelId) : atpData;
+  const fPerangkat = filterMapelId ? perangkatData.filter((d) => d.mapel_id === filterMapelId) : perangkatData;
+  const fJadwal = filterMapelId ? jadwalData.filter((j) => j.mapel_id === filterMapelId) : jadwalData;
+  const selectedMapelObj = filterMapelId ? mapelData.find((m) => m.id === filterMapelId) : null;
+  const fJurnal = selectedMapelObj
+    ? jurnalData.filter((j) => j.mapel_id === filterMapelId || (j.mata_pelajaran || "").toLowerCase() === selectedMapelObj.nama_mapel.toLowerCase())
+    : jurnalData;
+
+  // KPI 1: Mapel & JP
+  const totalJpMg = fMapel.reduce((s, m) => s + Number(m.jp_per_minggu || 0), 0);
+  const totalPertMg = fMapel.reduce((s, m) => {
+    const st = getMapelSettings(m.id);
+    return s + Math.max(1, Math.round(st.jpm / st.jpp));
+  }, 0);
+  document.getElementById("dash-kpi-mapel").textContent = `${fMapel.length} Mapel`;
+  document.getElementById("dash-kpi-jp-sub").textContent = `${totalJpMg} JP/minggu • ${totalPertMg}× pert/mg`;
+
+  // KPI 2: Progress 1-8
+  const steps = getPipelineStepsStatus(filterMapelId);
+  const doneCount = steps.filter((s) => s.done).length;
+  const pct = Math.round((doneCount / 8) * 100);
+  document.getElementById("dash-kpi-progress").textContent = `${doneCount} / 8`;
+  document.getElementById("dash-kpi-progress-sub").textContent = `${pct}% alur perencanaan selesai`;
+  document.getElementById("dash-kpi-progress-bar").style.width = `${pct}%`;
+
+  // KPI 3: Jurnal
+  const ym = now.toISOString().slice(0, 7);
+  const jurnalBulanIni = fJurnal.filter((j) => (j.tanggal || "").startsWith(ym)).length;
+  document.getElementById("dash-kpi-jurnal").textContent = `${fJurnal.length} Entri`;
+  document.getElementById("dash-kpi-jurnal-sub").textContent = `Bulan ini: ${jurnalBulanIni} entri`;
+
+  // KPI 4: Kehadiran & Siswa
+  const kelasUnik = [...new Set(siswaData.map((s) => s.kelas))];
+  const hadirCount = absensiAllToday.filter((a) => a.status === "Hadir").length;
+  const totalAbsen = absensiAllToday.length;
+  document.getElementById("dash-kpi-hadir").textContent = totalAbsen ? `${Math.round((hadirCount / totalAbsen) * 100)}%` : "-";
+  document.getElementById("dash-kpi-siswa-sub").textContent = `${siswaData.length} siswa • ${kelasUnik.length} kelas`;
+
+  // Summary 1: TP & JP
+  let ganjilJp = 0, genapJp = 0, syncedCount = 0;
+  fAtp.forEach((t) => {
+    const eff = getEffectiveTpJp(t);
+    if (eff.isSynced) syncedCount++;
+    if ((t.semester || "Ganjil").toLowerCase().includes("genap")) genapJp += eff.jp;
+    else ganjilJp += eff.jp;
+  });
+  document.getElementById("dash-sum-tp").textContent = `${fAtp.length} TP Terpetakan`;
+  document.getElementById("dash-sum-jp-ganjil").textContent = `${ganjilJp} JP`;
+  document.getElementById("dash-sum-jp-genap").textContent = `${genapJp} JP`;
+  document.getElementById("dash-sum-synced").textContent = `${syncedCount} / ${fAtp.length} TP tersinkron JP Prosem`;
+
+  // Summary 2: Arsip Dokumen AI
+  const countDoc = (j) => fPerangkat.filter((d) => d.jenis_dokumen === j).length;
+  document.getElementById("dash-doc-rpe").textContent = countDoc("RPE");
+  document.getElementById("dash-doc-prota").textContent = countDoc("PROTA_PROMES");
+  document.getElementById("dash-doc-rpp").textContent = countDoc("RPP");
+  document.getElementById("dash-doc-lkpd").textContent = countDoc("LKPD");
+  document.getElementById("dash-doc-asesmen").textContent = countDoc("ASESMEN");
+
+  // Summary 3: Nilai Siswa
+  const kktp = Number(document.getElementById("nilai-kktp")?.value || 75);
+  const fNilai = selectedMapelObj
+    ? nilaiAllData.filter((n) => (n.mata_pelajaran || "").toLowerCase() === selectedMapelObj.nama_mapel.toLowerCase())
+    : nilaiAllData;
+  if (fNilai.length) {
+    const avgs = fNilai.map((n) => (Number(n.nilai_tugas) + Number(n.nilai_uh) + Number(n.nilai_sts) + Number(n.nilai_sas)) / 4);
+    const mean = avgs.reduce((a, b) => a + b, 0) / avgs.length;
+    const tuntas = avgs.filter((a) => a >= kktp).length;
+    const remedial = avgs.filter((a) => a > 0 && a < kktp).length;
+    document.getElementById("dash-nilai-avg").textContent = `Rata-rata ${mean.toFixed(1)}`;
+    document.getElementById("dash-nilai-tuntas").textContent = `${tuntas} siswa`;
+    document.getElementById("dash-nilai-remedial").textContent = `${remedial} siswa`;
+  } else {
+    document.getElementById("dash-nilai-avg").textContent = "Belum ada nilai";
+    document.getElementById("dash-nilai-tuntas").textContent = "0 siswa";
+    document.getElementById("dash-nilai-remedial").textContent = "0 siswa";
   }
 
   // Jadwal Hari Ini
-  const hariNames = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
-  const hariIni = hariNames[new Date().getDay()];
-  setText("dashboard-hari-label", hariIni);
-  const jadwalHari = jadwalList.filter(
-    (j) => String(j.hari || "").toLowerCase() === hariIni.toLowerCase()
-  );
-  if (!jadwalHari.length) {
-    setHTML(
-      "dashboard-jadwal-today",
-      `<p class="text-slate-400 text-xs py-2">Tidak ada jadwal mengajar untuk hari ${escapeHTML(hariIni)}.</p>`
-    );
+  const todaySched = fJadwal.filter((j) => (j.hari || "").toLowerCase() === namaHari.toLowerCase());
+  const todayJp = todaySched.reduce((a, b) => a + Number(b.jumlah_jam || 0), 0);
+  document.getElementById("dash-jadwal-ringkas").textContent = `${todayJp} JP Hari Ini`;
+  const jBox = document.getElementById("dash-jadwal-hari-ini");
+  if (!todaySched.length) {
+    jBox.innerHTML = `<div class="text-center py-6 text-xs text-slate-400">Tidak ada jadwal mengajar pada hari ${namaHari}.<br>Total jadwal minggu ini: ${fJadwal.reduce((a, b) => a + Number(b.jumlah_jam || 0), 0)} JP.</div>`;
   } else {
-    setHTML(
-      "dashboard-jadwal-today",
-      jadwalHari
-        .map(
-          (j) => `
-          <div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100">
-            <div>
-              <p class="font-semibold text-slate-800">${escapeHTML(getNamaMapelById(j.mapel_id))}</p>
-              <p class="text-[10px] text-slate-500">Jam ${escapeHTML(j.jam_ke || "-")} • Kelas ${escapeHTML(j.kelas || "-")}</p>
-            </div>
-            <span class="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700 font-bold text-[10px]">${escapeHTML(j.jumlah_jam || j.jumlah_jp || 0)} JP</span>
-          </div>`
-        )
-        .join("")
-    );
-  }
-}
-
-// =============================================================================
-// [LOGIC PAGE 1] MATA PELAJARAN & DOKUMEN CP
-// =============================================================================
-function renderMapelGrid() {
-  if (!mapelList.length) {
-    setHTML(
-      "mapel-grid",
-      `<div class="col-span-full bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-400">Belum ada mata pelajaran. Klik <strong>Tambah Mata Pelajaran</strong>.</div>`
-    );
-    return;
+    jBox.innerHTML = todaySched
+      .map(
+        (j) => `
+      <div class="flex items-center justify-between p-3 rounded-xl bg-emerald-50/70 border border-emerald-100">
+        <div>
+          <p class="text-xs font-bold text-slate-900">${escapeHTML(j.nama_mapel)}</p>
+          <p class="text-[11px] text-slate-600">Kelas ${escapeHTML(j.kelas)} • Jam ke-${escapeHTML(j.jam_ke)}</p>
+        </div>
+        <span class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold">${j.jumlah_jam} JP</span>
+      </div>`
+      )
+      .join("");
   }
 
-  const html = mapelList
-    .map((m) => {
-      const jpAktif = ambilJPPerMingguGuru(m.id);
-      const cpLen = (m.isi_cp || "").trim().length;
-      return `
-        <div class="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col justify-between gap-4 hover:shadow-sm transition">
-          <div class="space-y-2">
-            <div class="flex items-start justify-between gap-2">
-              <h4 class="text-sm font-bold text-slate-900">${escapeHTML(m.nama_mapel)}</h4>
-              <span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold shrink-0">Fase ${escapeHTML(m.fase || "-")}</span>
-            </div>
-            <p class="text-xs text-slate-500">Kelas ${escapeHTML(m.kelas || "-")} • TA ${escapeHTML(m.tahun_ajaran || "-")} • <strong>${jpAktif} JP/mgg</strong></p>
-            <p class="text-[11px] ${cpLen > 20 ? "text-emerald-700" : "text-amber-600"}">
-              ${cpLen > 20 ? `✓ Dokumen CP tersimpan (${cpLen} karakter)` : "⚠ Teks CP belum diisi"}
-            </p>
-          </div>
-          <div class="flex items-center gap-2 pt-3 border-t border-slate-100">
-            <button type="button" onclick="openModalMapel('${escapeHTML(String(m.id))}')" class="flex-1 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700">Edit / CP</button>
-            <button type="button" onclick="deleteMapel('${escapeHTML(String(m.id))}')" class="px-3 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold">Hapus</button>
-          </div>
-        </div>`;
-    })
+  // Peta Progres Kurikulum 1-8
+  document.getElementById("dash-pipeline-grid").innerHTML = steps
+    .map(
+      (s) => `
+    <button onclick="switchView('${s.key}')" class="p-3 rounded-xl border text-left transition hover:shadow-sm ${
+      s.done ? "bg-emerald-50/70 border-emerald-300 text-emerald-900" : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+    }">
+      <div class="flex items-center justify-between mb-1">
+        <span class="text-[10px] font-bold uppercase opacity-70">Tahap ${s.step}</span>
+        <span class="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
+          s.done ? "bg-emerald-600 text-white" : "bg-slate-200 text-slate-500"
+        }">${s.done ? "✓" : "•"}</span>
+      </div>
+      <p class="text-xs font-bold leading-snug">${s.label}</p>
+    </button>`
+    )
     .join("");
-  setHTML("mapel-grid", html);
+
+  // 5 Jurnal Terbaru
+  const recBody = document.getElementById("dash-recent-jurnal-tbody");
+  const recent = fJurnal.slice(0, 5);
+  if (!recent.length) {
+    recBody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-400">Belum ada catatan jurnal mengajar.</td></tr>`;
+  } else {
+    recBody.innerHTML = recent
+      .map(
+        (j) => `
+      <tr class="hover:bg-slate-50">
+        <td class="py-2.5 px-3 font-medium whitespace-nowrap">${escapeHTML(j.tanggal)}</td>
+        <td class="py-2.5 px-3">${escapeHTML(j.jam_ke)}</td>
+        <td class="py-2.5 px-3 font-semibold text-emerald-700">${escapeHTML(j.kelas)}</td>
+        <td class="py-2.5 px-3">${escapeHTML(j.mata_pelajaran)}</td>
+        <td class="py-2.5 px-3 max-w-xs truncate">${escapeHTML(j.materi)}</td>
+        <td class="py-2.5 px-3 text-slate-600">${escapeHTML(j.kehadiran)}</td>
+      </tr>`
+      )
+      .join("");
+  }
+
+  renderDashboardCharts();
 }
 
-function openModalMapel(editId = "") {
-  const modal = el("modal-mapel");
-  if (!modal) return;
-  el("mapel-form")?.reset();
-  el("mapel-id").value = "";
-  setText("modal-mapel-title", "Tambah Mata Pelajaran");
-  if (el("mapel-tahun")) el("mapel-tahun").value = "2026/2027";
+function renderDashboardCharts() {
+  if (typeof Chart === "undefined") return;
+  const filterMapelId = document.getElementById("dash-filter-mapel")?.value || "";
+  const fMapel = filterMapelId ? mapelData.filter((m) => m.id === filterMapelId) : mapelData;
 
-  if (editId) {
-    const m = mapelList.find((x) => String(x.id) === String(editId));
-    if (m) {
-      setText("modal-mapel-title", "Edit Mata Pelajaran & CP");
-      el("mapel-id").value = m.id;
-      el("mapel-nama").value = m.nama_mapel || "";
-      el("mapel-kelas").value = m.kelas || "";
-      el("mapel-fase").value = m.fase || "E";
-      el("mapel-jp").value = m.jp_per_minggu || "";
-      el("mapel-tahun").value = m.tahun_ajaran || "2026/2027";
-      el("mapel-cp").value = m.isi_cp || "";
+  // Chart 1: Bar Chart JP ATP vs JP Prosem
+  const barCtx = document.getElementById("chart-jp-mapel");
+  if (barCtx) {
+    if (dashBarChart) dashBarChart.destroy();
+    const labels = fMapel.length
+      ? fMapel.map((m) => (m.nama_mapel.length > 18 ? m.nama_mapel.slice(0, 18) + "…" : m.nama_mapel))
+      : ["Belum ada mapel"];
+    const jpAtpArr = fMapel.length
+      ? fMapel.map((m) => atpData.filter((t) => t.mapel_id === m.id).reduce((s, t) => s + Number(t.alokasi_jp || 0), 0))
+      : [0];
+    const jpProsemArr = fMapel.length
+      ? fMapel.map((m) => atpData.filter((t) => t.mapel_id === m.id).reduce((s, t) => s + getEffectiveTpJp(t).jp, 0))
+      : [0];
+
+    dashBarChart = new Chart(barCtx, {
+      type: "bar",
+      data: {
+        labels,
+        datasets: [
+          { label: "Total JP ATP", data: jpAtpArr, backgroundColor: "#94a3b8", borderRadius: 6 },
+          { label: "Total JP Prosem (Acuan RPP)", data: jpProsemArr, backgroundColor: "#059669", borderRadius: 6 },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { position: "bottom", labels: { boxWidth: 12, font: { size: 11 } } } },
+        scales: { y: { beginAtZero: true, ticks: { precision: 0 } } },
+      },
+    });
+  }
+
+  // Chart 2: Doughnut Chart Dokumen AI atau Kehadiran
+  const dCtx = document.getElementById("chart-distribusi");
+  if (dCtx) {
+    if (dashDoughnutChart) dashDoughnutChart.destroy();
+    const fPerangkat = filterMapelId ? perangkatData.filter((d) => d.mapel_id === filterMapelId) : perangkatData;
+
+    if (dashDoughnutMode === "doc") {
+      const c = (j) => fPerangkat.filter((d) => d.jenis_dokumen === j).length;
+      const vals = [c("RPE"), c("PROTA_PROMES"), c("RPP"), c("LKPD"), c("ASESMEN")];
+      const hasVal = vals.some((v) => v > 0);
+      dashDoughnutChart = new Chart(dCtx, {
+        type: "doughnut",
+        data: {
+          labels: hasVal ? ["RPE", "Prota/Promes", "RPP", "LKPD", "Asesmen"] : ["Belum ada dokumen"],
+          datasets: [
+            {
+              data: hasVal ? vals : [1],
+              backgroundColor: hasVal ? ["#10b981", "#3b82f6", "#6366f1", "#f59e0b", "#f43f5e"] : ["#e2e8f0"],
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: "62%",
+          plugins: { legend: { position: "bottom", labels: { boxWidth: 12, font: { size: 11 } } } },
+        },
+      });
+    } else {
+      const cnt = (st) => absensiAllToday.filter((a) => a.status === st).length;
+      const vals = [cnt("Hadir"), cnt("Sakit"), cnt("Izin"), cnt("Alpa")];
+      const hasVal = vals.some((v) => v > 0);
+      dashDoughnutChart = new Chart(dCtx, {
+        type: "doughnut",
+        data: {
+          labels: hasVal ? ["Hadir", "Sakit", "Izin", "Alpa"] : ["Belum diabsen hari ini"],
+          datasets: [
+            {
+              data: hasVal ? vals : [1],
+              backgroundColor: hasVal ? ["#10b981", "#f59e0b", "#3b82f6", "#ef4444"] : ["#e2e8f0"],
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: "62%",
+          plugins: { legend: { position: "bottom", labels: { boxWidth: 12, font: { size: 11 } } } },
+        },
+      });
     }
   }
-  modal.classList.remove("hidden");
-  refreshIcons();
 }
 
-function closeModalMapel() {
-  el("modal-mapel")?.classList.add("hidden");
-}
-
-el("mapel-form")?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!checkSupabaseKeyReady()) return;
-
-  const id = el("mapel-id").value;
-  const payload = {
-    user_id: currentUser.id,
-    nama_mapel: el("mapel-nama").value.trim(),
-    kelas: el("mapel-kelas").value.trim(),
-    fase: el("mapel-fase").value,
-    jp_per_minggu: Number(el("mapel-jp").value) || 0,
-    tahun_ajaran: el("mapel-tahun").value.trim() || "2026/2027",
-    isi_cp: el("mapel-cp").value.trim(),
-  };
-
+// =====================================================================
+// FILE TEXT EXTRACTOR (PDF / DOCX / TXT)
+// =====================================================================
+async function handleFileUploadToText(input, targetTextareaId, targetFileNameId = null) {
+  const file = input.files?.[0];
+  if (!file) return;
+  if (targetFileNameId) document.getElementById(targetFileNameId).value = file.name;
+  const target = document.getElementById(targetTextareaId);
+  target.value = "Membaca isi dokumen...";
   try {
-    const res = id
-      ? await supabaseClient.from("mata_pelajaran").update(payload).eq("id", id)
-      : await supabaseClient.from("mata_pelajaran").insert([payload]);
-    if (res.error) throw res.error;
-    closeModalMapel();
-    showToast(id ? "Mata pelajaran diperbarui!" : "Mata pelajaran ditambahkan!");
-    await reloadAllData();
+    const ext = file.name.split(".").pop().toLowerCase();
+    let text = "";
+    if (ext === "txt") {
+      text = await file.text();
+    } else if (ext === "docx" && window.mammoth) {
+      const buf = await file.arrayBuffer();
+      const res = await window.mammoth.extractRawText({ arrayBuffer: buf });
+      text = res.value;
+    } else if (ext === "pdf" && window.pdfjsLib) {
+      const buf = await file.arrayBuffer();
+      const pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const page = await pdf.getPage(i);
+        const content = await page.getTextContent();
+        text += content.items.map((it) => it.str).join(" ") + "\n";
+      }
+    } else {
+      throw new Error("Format tidak didukung. Gunakan PDF, DOCX, atau TXT.");
+    }
+    target.value = text.trim();
+    showToast(`Berhasil membaca file: ${file.name}`);
   } catch (err) {
-    showToast(err.message, "error");
+    target.value = "";
+    showToast(err.message || "Gagal membaca file.", "error");
   }
+}
+
+// =====================================================================
+// SUBMENU 1: MAPEL & DOKUMEN CP
+// =====================================================================
+function updateMapelJpPreview() {
+  const jpm = Number(document.getElementById("mapel-jp-minggu").value) || 2;
+  const jpp = Number(document.getElementById("mapel-jp-pertemuan").value) || 2;
+  const mnt = Number(document.getElementById("mapel-menit-jp").value) || 45;
+  const pola = document.getElementById("mapel-pola-pertemuan").value.trim();
+  const frek = formatFrekuensiMinggu(jpm, jpp, pola);
+  const el = document.getElementById("mapel-jp-preview");
+  el.textContent = `${jpm} JP/minggu • ${jpp} JP/pertemuan = ${frek} @ ${jpp * mnt} menit/pertemuan (${mnt} mnt/JP)`;
+}
+
+function openMapelModal(id = null) {
+  document.getElementById("mapel-form").reset();
+  document.getElementById("mapel-id").value = "";
+  if (id) {
+    const m = mapelData.find((x) => x.id === id);
+    if (!m) return;
+    const st = getMapelSettings(m.id);
+    document.getElementById("modal-mapel-title").textContent = "Edit Mata Pelajaran";
+    document.getElementById("mapel-id").value = m.id;
+    document.getElementById("mapel-nama").value = m.nama_mapel;
+    document.getElementById("mapel-fase").value = m.fase;
+    document.getElementById("mapel-kelas").value = m.kelas;
+    document.getElementById("mapel-ta").value = m.tahun_ajaran || "2026/2027";
+    document.getElementById("mapel-jp-minggu").value = st.jpm;
+    document.getElementById("mapel-jp-pertemuan").value = st.jpp;
+    document.getElementById("mapel-menit-jp").value = st.mnt;
+    document.getElementById("mapel-pola-pertemuan").value = st.pola;
+    document.getElementById("mapel-nama-file").value = m.nama_file_cp || "";
+    document.getElementById("mapel-isi-cp").value = m.isi_cp || "";
+  } else {
+    document.getElementById("modal-mapel-title").textContent = "Tambah Mata Pelajaran";
+    document.getElementById("mapel-ta").value = "2026/2027";
+    document.getElementById("mapel-jp-minggu").value = 6;
+    document.getElementById("mapel-jp-pertemuan").value = 3;
+    document.getElementById("mapel-menit-jp").value = 45;
+  }
+  updateMapelJpPreview();
+  document.getElementById("modal-mapel").classList.remove("hidden");
+  if (window.lucide) window.lucide.createIcons();
+}
+
+function closeMapelModal() {
+  document.getElementById("modal-mapel").classList.add("hidden");
+}
+
+document.getElementById("mapel-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = document.getElementById("mapel-id").value;
+  const jpm = Number(document.getElementById("mapel-jp-minggu").value) || 2;
+  const jpp = Number(document.getElementById("mapel-jp-pertemuan").value) || 2;
+  const mnt = Number(document.getElementById("mapel-menit-jp").value) || 45;
+  const pola = document.getElementById("mapel-pola-pertemuan").value.trim();
+
+  const basePayload = {
+    user_id: currentUser.id,
+    nama_mapel: document.getElementById("mapel-nama").value.trim(),
+    fase: document.getElementById("mapel-fase").value,
+    kelas: document.getElementById("mapel-kelas").value.trim(),
+    tahun_ajaran: document.getElementById("mapel-ta").value.trim(),
+    jp_per_minggu: jpm,
+    nama_file_cp: document.getElementById("mapel-nama-file").value || null,
+    isi_cp: document.getElementById("mapel-isi-cp").value.trim(),
+  };
+  const fullPayload = { ...basePayload, jp_per_pertemuan: jpp, menit_per_jp: mnt, pola_pertemuan: pola || null };
+
+  let res;
+  if (id) {
+    res = await supabaseClient.from("mata_pelajaran").update(fullPayload).eq("id", id).select();
+    if (res.error && /column.*does not exist/i.test(res.error.message)) {
+      res = await supabaseClient.from("mata_pelajaran").update(basePayload).eq("id", id).select();
+      if (!res.error) showToast("Tersimpan (jalankan SQL update agar JP/pertemuan ikut tersimpan ke cloud).", "warning");
+    }
+  } else {
+    res = await supabaseClient.from("mata_pelajaran").insert([fullPayload]).select();
+    if (res.error && /column.*does not exist/i.test(res.error.message)) {
+      res = await supabaseClient.from("mata_pelajaran").insert([basePayload]).select();
+      if (!res.error) showToast("Tersimpan (jalankan SQL update agar JP/pertemuan ikut tersimpan ke cloud).", "warning");
+    }
+  }
+  if (res.error) return showToast(res.error.message, "error");
+  const savedId = res.data?.[0]?.id || id;
+  if (savedId) saveMapelExtraLocal(savedId, { jp_per_pertemuan: jpp, menit_per_jp: mnt, pola_pertemuan: pola });
+  closeMapelModal();
+  showToast("Mata pelajaran & CP berhasil disimpan!");
+  await fetchMapel();
+  populateAllMapelDropdowns();
+  updateProgressBadges();
+  renderDashboard();
 });
 
 async function deleteMapel(id) {
-  if (!confirm("Hapus mata pelajaran ini beserta data terkaitnya?")) return;
-  try {
-    const { error } = await supabaseClient.from("mata_pelajaran").delete().eq("id", id);
-    if (error) throw error;
-    showToast("Mata pelajaran dihapus.");
-    await reloadAllData();
-  } catch (err) {
-    showToast(err.message, "error");
-  }
+  if (!confirm("Hapus mata pelajaran ini beserta ATP/dokumen terkaitnya?")) return;
+  const { error } = await supabaseClient.from("mata_pelajaran").delete().eq("id", id);
+  if (error) return showToast(error.message, "error");
+  showToast("Mapel dihapus.");
+  await refreshAllData();
 }
 
-// =============================================================================
-// [LOGIC PAGE 2] KALDIK & JADWAL GURU
-// =============================================================================
-function renderKaldikList() {
-  if (!kaldikList.length) {
-    setHTML("kaldik-list", `<p class="text-xs text-slate-400 py-2">Belum ada kalender pendidikan tersimpan.</p>`);
+function renderMapelList() {
+  const c = document.getElementById("mapel-list-container");
+  if (!mapelData.length) {
+    c.innerHTML = `<div class="col-span-full bg-white p-10 rounded-2xl border border-dashed border-slate-300 text-center text-sm text-slate-400">Belum ada mata pelajaran. Klik <strong>+ Tambah Mapel</strong> untuk memulai.</div>`;
     return;
   }
-  setHTML(
-    "kaldik-list",
-    kaldikList
-      .map(
-        (k) => `
-        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start justify-between gap-2">
-          <div class="min-w-0">
-            <p class="text-xs font-bold text-slate-800 truncate">${escapeHTML(k.judul || k.nama_kaldik || "Kaldik")}</p>
-            <p class="text-[10px] text-slate-500">${escapeHTML(k.semester || "-")} • TA ${escapeHTML(k.tahun_ajaran || "-")}</p>
-            <p class="text-[11px] text-slate-600 line-clamp-2 mt-1">${escapeHTML(k.isi_teks || k.keterangan || "")}</p>
+  c.innerHTML = mapelData
+    .map((m) => {
+      const st = getMapelSettings(m.id);
+      const frek = formatFrekuensiMinggu(st.jpm, st.jpp, st.pola);
+      const tpCount = atpData.filter((t) => t.mapel_id === m.id).length;
+      return `
+      <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col justify-between gap-3">
+        <div class="space-y-2">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-slate-900">${escapeHTML(m.nama_mapel)}</h3>
+              <p class="text-xs text-slate-500">${escapeHTML(m.fase)} • Kelas ${escapeHTML(m.kelas)} • TA ${escapeHTML(m.tahun_ajaran || "2026/2027")}</p>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button onclick="openMapelModal('${m.id}')" title="Edit Mapel" class="p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+              <button onclick="deleteMapel('${m.id}')" title="Hapus Mapel" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+            </div>
           </div>
-          <div class="flex gap-1 shrink-0">
-            <button type="button" onclick="editKaldik('${escapeHTML(String(k.id))}')" class="px-2 py-1 rounded bg-white border border-slate-200 text-[10px] font-semibold">Edit</button>
-            <button type="button" onclick="deleteKaldik('${escapeHTML(String(k.id))}')" class="px-2 py-1 rounded bg-red-50 text-red-600 text-[10px] font-semibold">Hapus</button>
+          <div class="flex flex-wrap gap-1.5 text-[11px] font-semibold">
+            <span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">${st.jpm} JP/mg</span>
+            <span class="px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200">${st.jpp} JP/pertemuan</span>
+            <span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200">${frek}</span>
+            <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700">${st.mnt} mnt/JP (${st.jpp * st.mnt} mnt/pert)</span>
+            <span class="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800">${tpCount} TP</span>
           </div>
-        </div>`
-      )
-      .join("")
-  );
+          <p class="text-xs text-slate-600 line-clamp-3 bg-slate-50 p-2.5 rounded-xl border border-slate-100">${escapeHTML(m.isi_cp)}</p>
+        </div>
+        ${m.nama_file_cp ? `<p class="text-[11px] text-slate-400 truncate">📎 ${escapeHTML(m.nama_file_cp)}</p>` : ""}
+      </div>`;
+    })
+    .join("");
+  if (window.lucide) window.lucide.createIcons();
 }
 
-function editKaldik(id) {
-  const k = kaldikList.find((x) => String(x.id) === String(id));
-  if (!k) return;
-  el("kaldik-id").value = k.id;
-  el("kaldik-judul").value = k.judul || k.nama_kaldik || "";
-  el("kaldik-semester").value = k.semester || "Ganjil";
-  el("kaldik-tahun").value = k.tahun_ajaran || "2026/2027";
-  el("kaldik-isi").value = k.isi_teks || k.keterangan || "";
-}
-
-function resetKaldikForm() {
-  el("kaldik-form")?.reset();
-  if (el("kaldik-id")) el("kaldik-id").value = "";
-  if (el("kaldik-tahun")) el("kaldik-tahun").value = "2026/2027";
-}
-
-el("kaldik-form")?.addEventListener("submit", async (e) => {
+// =====================================================================
+// SUBMENU 2: KALDIK & JADWAL GURU
+// =====================================================================
+document.getElementById("kaldik-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const id = el("kaldik-id").value;
   const payload = {
-    user_id: currentUser?.id,
-    judul: el("kaldik-judul").value.trim(),
-    semester: el("kaldik-semester").value,
-    tahun_ajaran: el("kaldik-tahun").value.trim() || "2026/2027",
-    isi_teks: el("kaldik-isi").value.trim(),
+    user_id: currentUser.id,
+    nama_kaldik: document.getElementById("kaldik-nama").value.trim(),
+    tahun_ajaran: document.getElementById("kaldik-ta").value.trim(),
+    semester: document.getElementById("kaldik-semester").value,
+    link_drive: document.getElementById("kaldik-link").value.trim(),
+    catatan_minggu_efektif: document.getElementById("kaldik-catatan").value.trim(),
   };
-
-  try {
-    const res = id
-      ? await supabaseClient.from("kaldik").update(payload).eq("id", id)
-      : await supabaseClient.from("kaldik").insert([payload]);
-    if (res.error) throw res.error;
-    resetKaldikForm();
-    showToast("Kaldik disimpan ke database!");
-    await reloadAllData();
-  } catch {
-    // Fallback localStorage bila tabel kaldik belum ada
-    const item = { ...payload, id: id || `local_${Date.now()}` };
-    if (id) {
-      kaldikList = kaldikList.map((k) => (String(k.id) === String(id) ? item : k));
-    } else {
-      kaldikList.unshift(item);
-    }
-    writeLocalStore("kaldik", kaldikList);
-    renderKaldikList();
-    syncKaldikDropdowns();
-    resetKaldikForm();
-    showToast("Kaldik disimpan lokal di browser (tabel kaldik belum terdeteksi).", "warning");
-  }
+  const { error } = await supabaseClient.from("dokumen_kaldik").insert([payload]);
+  if (error) return showToast(error.message, "error");
+  document.getElementById("kaldik-form").reset();
+  document.getElementById("kaldik-ta").value = "2026/2027";
+  showToast("Dokumen Kaldik disimpan.");
+  await fetchKaldik();
+  updateProgressBadges();
 });
 
 async function deleteKaldik(id) {
-  if (!confirm("Hapus Kaldik ini?")) return;
-  try {
-    if (!String(id).startsWith("local_")) {
-      const { error } = await supabaseClient.from("kaldik").delete().eq("id", id);
-      if (error) throw error;
-    }
-    kaldikList = kaldikList.filter((k) => String(k.id) !== String(id));
-    writeLocalStore("kaldik", kaldikList);
-    renderKaldikList();
-    syncKaldikDropdowns();
-    showToast("Kaldik dihapus.");
-  } catch (err) {
-    showToast(err.message, "error");
-  }
+  if (!confirm("Hapus tautan Kaldik ini?")) return;
+  await supabaseClient.from("dokumen_kaldik").delete().eq("id", id);
+  await fetchKaldik();
+  updateProgressBadges();
 }
 
-function renderJadwalList() {
-  if (!jadwalList.length) {
-    setHTML("jadwal-list", `<p class="text-xs text-slate-400 py-2">Belum ada jadwal mengajar.</p>`);
+function renderKaldikList() {
+  const c = document.getElementById("kaldik-list-container");
+  if (!kaldikData.length) {
+    c.innerHTML = `<p class="text-xs text-slate-400">Belum ada dokumen Kaldik.</p>`;
     return;
   }
-  setHTML(
-    "jadwal-list",
-    jadwalList
-      .map(
-        (j) => `
-        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
-          <div>
-            <p class="text-xs font-bold text-slate-800">${escapeHTML(j.hari)} • ${escapeHTML(getNamaMapelById(j.mapel_id))}</p>
-            <p class="text-[11px] text-slate-500">Jam ${escapeHTML(j.jam_ke || "-")} • Kelas ${escapeHTML(j.kelas || "-")} • <strong>${escapeHTML(j.jumlah_jam || j.jumlah_jp || 0)} JP</strong></p>
-          </div>
-          <div class="flex gap-1 shrink-0">
-            <button type="button" onclick="editJadwal('${escapeHTML(String(j.id))}')" class="px-2 py-1 rounded bg-white border border-slate-200 text-[10px] font-semibold">Edit</button>
-            <button type="button" onclick="deleteJadwal('${escapeHTML(String(j.id))}')" class="px-2 py-1 rounded bg-red-50 text-red-600 text-[10px] font-semibold">Hapus</button>
-          </div>
-        </div>`
-      )
-      .join("")
-  );
+  c.innerHTML = kaldikData
+    .map(
+      (k) => `
+    <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start justify-between gap-2">
+      <div class="min-w-0">
+        <a href="${escapeHTML(k.link_drive)}" target="_blank" rel="noopener" class="text-xs font-bold text-blue-700 hover:underline block truncate">🔗 ${escapeHTML(k.nama_kaldik)}</a>
+        <p class="text-[11px] text-slate-500">TA ${escapeHTML(k.tahun_ajaran || "-")} • ${escapeHTML(k.semester || "-")}</p>
+        ${k.catatan_minggu_efektif ? `<p class="text-[11px] text-slate-600 mt-1 line-clamp-2">${escapeHTML(k.catatan_minggu_efektif)}</p>` : ""}
+      </div>
+      <button onclick="deleteKaldik('${k.id}')" class="text-slate-400 hover:text-rose-600 shrink-0"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+    </div>`
+    )
+    .join("");
+  if (window.lucide) window.lucide.createIcons();
 }
 
-function editJadwal(id) {
-  const j = jadwalList.find((x) => String(x.id) === String(id));
-  if (!j) return;
-  el("jadwal-id").value = j.id;
-  el("jadwal-mapel-id").value = j.mapel_id || "";
-  el("jadwal-hari").value = j.hari || "Senin";
-  el("jadwal-jam-ke").value = j.jam_ke || "";
-  el("jadwal-jumlah-jam").value = j.jumlah_jam || j.jumlah_jp || "";
-  el("jadwal-kelas").value = j.kelas || "";
-}
-
-function resetJadwalForm() {
-  el("jadwal-form")?.reset();
-  if (el("jadwal-id")) el("jadwal-id").value = "";
-}
-
-el("jadwal-form")?.addEventListener("submit", async (e) => {
+document.getElementById("jadwal-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!checkSupabaseKeyReady()) return;
-
-  const id = el("jadwal-id").value;
+  const mapelId = document.getElementById("jadwal-mapel-id").value;
+  const m = mapelData.find((x) => x.id === mapelId);
+  if (!m) return showToast("Pilih mata pelajaran dulu.", "error");
   const payload = {
     user_id: currentUser.id,
-    mapel_id: el("jadwal-mapel-id").value,
-    hari: el("jadwal-hari").value,
-    jam_ke: el("jadwal-jam-ke").value.trim(),
-    jumlah_jam: Number(el("jadwal-jumlah-jam").value) || 0,
-    kelas: el("jadwal-kelas").value.trim(),
+    mapel_id: mapelId,
+    nama_mapel: m.nama_mapel,
+    kelas: document.getElementById("jadwal-kelas").value.trim(),
+    hari: document.getElementById("jadwal-hari").value,
+    jam_ke: document.getElementById("jadwal-jam").value.trim(),
+    jumlah_jam: Number(document.getElementById("jadwal-jumlah-jam").value) || 2,
   };
-
-  try {
-    const res = id
-      ? await supabaseClient.from("jadwal_guru").update(payload).eq("id", id)
-      : await supabaseClient.from("jadwal_guru").insert([payload]);
-    if (res.error) throw res.error;
-    resetJadwalForm();
-    showToast("Jadwal mengajar disimpan!");
-    await reloadAllData();
-  } catch (err) {
-    showToast(err.message, "error");
-  }
+  const { error } = await supabaseClient.from("jadwal_guru").insert([payload]);
+  if (error) return showToast(error.message, "error");
+  showToast("Jadwal mengajar ditambahkan.");
+  await fetchJadwal();
+  renderJadwalTable();
+  updateProgressBadges();
+  renderDashboard();
 });
 
 async function deleteJadwal(id) {
-  if (!confirm("Hapus jadwal ini?")) return;
-  try {
-    const { error } = await supabaseClient.from("jadwal_guru").delete().eq("id", id);
-    if (error) throw error;
-    showToast("Jadwal dihapus.");
-    await reloadAllData();
-  } catch (err) {
-    showToast(err.message, "error");
-  }
+  if (!confirm("Hapus baris jadwal ini?")) return;
+  await supabaseClient.from("jadwal_guru").delete().eq("id", id);
+  await fetchJadwal();
+  renderJadwalTable();
+  updateProgressBadges();
+  renderDashboard();
 }
 
-// =============================================================================
-// [LOGIC PAGE 3] RINCIAN PEKAN EFEKTIF (RPE)
-// =============================================================================
-function onSelectRPEMapel() {
-  const mapelId = el("rpe-mapel-id")?.value;
-  if (!mapelId) return;
-  const jp = ambilJPPerMingguGuru(mapelId);
-  if (el("rpe-jp") && jp > 0) el("rpe-jp").value = jp;
-
-  const saved = dokumenList.find((d) => String(d.mapel_id) === String(mapelId) && d.jenis_dokumen === "RPE");
-  if (saved) {
-    setHTML("rpe-output", saved.konten_html || "");
-    el("btn-simpan-rpe").disabled = false;
-    el("btn-word-rpe").disabled = false;
+async function applyScheduleToMapel(mapelId, jpm, jpp, polaStr) {
+  saveMapelExtraLocal(mapelId, { jp_per_pertemuan: jpp, pola_pertemuan: polaStr });
+  let res = await supabaseClient
+    .from("mata_pelajaran")
+    .update({ jp_per_minggu: jpm, jp_per_pertemuan: jpp, pola_pertemuan: polaStr || null })
+    .eq("id", mapelId);
+  if (res.error && /column.*does not exist/i.test(res.error.message)) {
+    res = await supabaseClient.from("mata_pelajaran").update({ jp_per_minggu: jpm }).eq("id", mapelId);
   }
+  if (res.error) return showToast(res.error.message, "error");
+  showToast(`Diterapkan: ${jpm} JP/minggu • ${jpp} JP/pertemuan!`);
+  await fetchMapel();
+  populateAllMapelDropdowns();
+  renderDashboard();
 }
 
-el("rpe-form")?.addEventListener("submit", async (e) => {
+function renderJadwalTable() {
+  const tbody = document.getElementById("jadwal-tbody");
+  const totalJp = jadwalData.reduce((a, b) => a + Number(b.jumlah_jam || 0), 0);
+  document.getElementById("jadwal-total-jp").textContent = `Total: ${totalJp} JP/minggu`;
+
+  if (!jadwalData.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-400">Belum ada jadwal mengajar.</td></tr>`;
+    document.getElementById("jadwal-deteksi-box").classList.add("hidden");
+    return;
+  }
+
+  tbody.innerHTML = jadwalData
+    .map(
+      (j) => `
+    <tr class="hover:bg-slate-50">
+      <td class="py-2.5 px-3 font-semibold">${escapeHTML(j.hari)}</td>
+      <td class="py-2.5 px-3">${escapeHTML(j.jam_ke)}</td>
+      <td class="py-2.5 px-3">${escapeHTML(j.nama_mapel)}</td>
+      <td class="py-2.5 px-3 font-medium text-emerald-700">${escapeHTML(j.kelas)}</td>
+      <td class="py-2.5 px-3 text-center"><span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 font-bold">${j.jumlah_jam} JP</span></td>
+      <td class="py-2.5 px-3 text-center"><button onclick="deleteJadwal('${j.id}')" class="text-slate-400 hover:text-rose-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button></td>
+    </tr>`
+    )
+    .join("");
+
+  // Deteksi pola per mapel-kelas pertama
+  const byMapel = {};
+  jadwalData.forEach((j) => {
+    const key = `${j.mapel_id}||${j.kelas}`;
+    if (!byMapel[key]) byMapel[key] = { mapel_id: j.mapel_id, nama: j.nama_mapel, kelas: j.kelas, sessions: [] };
+    byMapel[key].sessions.push(Number(j.jumlah_jam || 0));
+  });
+  const deteksiItems = Object.values(byMapel).map((g) => {
+    const sum = g.sessions.reduce((a, b) => a + b, 0);
+    const sameAll = g.sessions.every((v) => v === g.sessions[0]);
+    const avg = Math.round(sum / g.sessions.length);
+    const pola = sameAll ? "" : g.sessions.join(",");
+    return `<div class="flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-2 rounded-lg border border-emerald-200">
+      <span><strong>${escapeHTML(g.nama)} (${escapeHTML(g.kelas)})</strong>: ${sum} JP/mg • ${g.sessions.length}×/mg • ${sameAll ? `${g.sessions[0]} JP/pert` : `pola ${g.sessions.join("+")} JP`}</span>
+      ${g.mapel_id ? `<button type="button" onclick="applyScheduleToMapel('${g.mapel_id}', ${sum}, ${avg}, '${pola}')" class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]">Terapkan ke Mapel</button>` : ""}
+    </div>`;
+  });
+  const dBox = document.getElementById("jadwal-deteksi-box");
+  dBox.innerHTML = `<p class="font-bold text-emerald-900">Deteksi Otomatis dari Jadwal Mengajar:</p>` + deteksiItems.join("");
+  dBox.classList.remove("hidden");
+  if (window.lucide) window.lucide.createIcons();
+}
+
+// =====================================================================
+// HELPER PANGGIL API AI
+// =====================================================================
+async function callAI(payload) {
+  const res = await fetch("/api/ai", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Gagal memproses AI.");
+  return data;
+}
+
+async function savePerangkatDoc(mapelId, jenis, judul, html) {
+  const { data, error } = await supabaseClient
+    .from("dokumen_perangkat")
+    .insert([{ user_id: currentUser.id, mapel_id: mapelId || null, jenis_dokumen: jenis, judul_dokumen: judul, konten_html: html }])
+    .select();
+  if (error) {
+    showToast("Gagal menyimpan arsip: " + error.message, "warning");
+    return null;
+  }
+  await fetchPerangkat();
+  updateProgressBadges();
+  return data?.[0] || null;
+}
+
+function renderHistoryList(containerId, jenis, outputContainerId, wordBtnId, extraBtnIds = []) {
+  const c = document.getElementById(containerId);
+  const docs = perangkatData.filter((d) => d.jenis_dokumen === jenis);
+  if (!docs.length) {
+    c.innerHTML = `<p class="text-xs text-slate-400">Belum ada arsip tersimpan.</p>`;
+    return;
+  }
+  c.innerHTML = docs
+    .map(
+      (d) => `
+    <div class="flex items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+      <div class="min-w-0">
+        <p class="text-xs font-bold text-slate-800 truncate">${escapeHTML(d.judul_dokumen)}</p>
+        <p class="text-[11px] text-slate-400">${new Date(d.created_at).toLocaleString("id-ID")}</p>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button onclick="openSavedDoc('${d.id}', '${outputContainerId}', '${wordBtnId}', ${JSON.stringify(extraBtnIds).replace(/"/g, "&quot;")})" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold">Buka</button>
+        <button onclick="deletePerangkatDoc('${d.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+      </div>
+    </div>`
+    )
+    .join("");
+  if (window.lucide) window.lucide.createIcons();
+}
+
+function openSavedDoc(id, outputContainerId, wordBtnId, extraBtnIds = []) {
+  const d = perangkatData.find((x) => x.id === id);
+  if (!d) return;
+  document.getElementById(outputContainerId).innerHTML = stripEmbeddedProsemJson(d.konten_html);
+  const wb = document.getElementById(wordBtnId);
+  if (wb) wb.disabled = false;
+  (extraBtnIds || []).forEach((bid) => {
+    const b = document.getElementById(bid);
+    if (b) b.disabled = false;
+  });
+  document.getElementById(outputContainerId).scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function deletePerangkatDoc(id) {
+  if (!confirm("Hapus arsip dokumen ini?")) return;
+  await supabaseClient.from("dokumen_perangkat").delete().eq("id", id);
+  await fetchPerangkat();
+  syncAllProsemCacheFromPerangkat();
+  renderRpeHistory();
+  renderProtaHistory();
+  renderRppHistory();
+  renderLkpdHistory();
+  renderAsesmenHistory();
+  updateProgressBadges();
+  renderDashboard();
+}
+
+// =====================================================================
+// SUBMENU 3: RPE
+// =====================================================================
+function updateRpeInfoWaktu() {
+  const mid = document.getElementById("rpe-mapel-id").value;
+  const box = document.getElementById("rpe-info-waktu");
+  if (!mid) { box.textContent = "Pilih mata pelajaran untuk melihat perhitungan JP per minggu & JP tiap pertemuan."; return; }
+  const st = getMapelSettings(mid);
+  box.innerHTML = `<strong>Pengaturan Waktu Mapel:</strong> ${st.jpm} JP/minggu • <strong>${st.jpp} JP/pertemuan</strong> (${formatFrekuensiMinggu(st.jpm, st.jpp, st.pola)}) • ${st.mnt} menit/JP (${st.jpp * st.mnt} menit/pertemuan).`;
+}
+
+document.getElementById("rpe-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const mapelId = el("rpe-mapel-id").value;
-  const mapelObj = mapelList.find((m) => String(m.id) === String(mapelId));
-  if (!mapelObj) return showToast("Pilih mata pelajaran dulu.", "error");
-
-  const kaldikId = el("rpe-kaldik-id").value;
-  const kaldikObj = kaldikList.find((k) => String(k.id) === String(kaldikId));
-  const jadwalTeks = jadwalList
-    .filter((j) => String(j.mapel_id) === String(mapelId))
-    .map((j) => `${j.hari} jam ${j.jam_ke || "-"} (${j.jumlah_jam || j.jumlah_jp || 0} JP)`)
-    .join("; ");
-
-  const btn = el("btn-generate-rpe");
+  const mid = document.getElementById("rpe-mapel-id").value;
+  const m = mapelData.find((x) => x.id === mid);
+  if (!m) return showToast("Pilih mata pelajaran terlebih dahulu.", "error");
+  const st = getMapelSettings(mid);
+  const semester = document.getElementById("rpe-semester").value;
+  const btn = document.getElementById("btn-generate-rpe");
   btn.disabled = true;
   btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Menyusun RPE...</span>`;
-  refreshIcons();
+  if (window.lucide) window.lucide.createIcons();
 
   try {
-    const res = await fetch("/api/ai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jenis: "RPE",
-        mapel: mapelObj.nama_mapel,
-        kelas: mapelObj.kelas,
-        fase: mapelObj.fase,
-        tahunAjaran: mapelObj.tahun_ajaran,
-        semester: el("rpe-semester").value,
-        jpPerMinggu: Number(el("rpe-jp").value) || ambilJPPerMingguGuru(mapelId),
-        jadwalTeks,
-        kaldikTeks: kaldikObj?.isi_teks || kaldikObj?.keterangan || "",
-        referensiCP: mapelObj.isi_cp || "",
-        detail: el("rpe-catatan").value.trim(),
-      }),
+    const jadwalTeks = jadwalData
+      .filter((j) => j.mapel_id === mid)
+      .map((j) => `${j.hari} jam ${j.jam_ke} (${j.jumlah_jam} JP, ${j.kelas})`)
+      .join("; ");
+    const kaldikTeks = kaldikData.map((k) => `${k.nama_kaldik} (${k.semester}): ${k.catatan_minggu_efektif || ""}`).join("\n");
+    const res = await callAI({
+      jenis: "RPE",
+      mapel: m.nama_mapel,
+      kelas: m.kelas,
+      fase: m.fase,
+      sekolah: profilData?.nama_sekolah || "",
+      namaGuru: currentUser.user_metadata?.nama || currentUser.email,
+      jpPerMinggu: st.jpm,
+      jpPerPertemuan: st.jpp,
+      frekuensiMinggu: formatFrekuensiMinggu(st.jpm, st.jpp, st.pola),
+      menitPerJp: st.mnt,
+      polaPertemuan: st.pola,
+      semester,
+      tahunAjaran: m.tahun_ajaran || "2026/2027",
+      jadwalTeks,
+      kaldikTeks,
+      referensiCP: m.isi_cp,
+      detail: document.getElementById("rpe-catatan").value.trim(),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Gagal menyusun RPE.");
-    setHTML("rpe-output", data.result || "<p>Tidak ada hasil.</p>");
-    el("btn-simpan-rpe").disabled = false;
-    el("btn-word-rpe").disabled = false;
-    showToast("RPE berhasil disusun!");
+    document.getElementById("rpe-output-container").innerHTML = res.result;
+    document.getElementById("btn-word-rpe").disabled = false;
+    await savePerangkatDoc(mid, "RPE", `RPE — ${m.nama_mapel} (${semester})`, res.result);
+    renderRpeHistory();
+    renderDashboard();
+    showToast(`RPE berhasil dibuat (${res.modelUsed || "AI"})!`);
   } catch (err) {
     showToast(err.message, "error");
   } finally {
     btn.disabled = false;
     btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i><span>Proses RPE Sekarang</span>`;
-    refreshIcons();
+    if (window.lucide) window.lucide.createIcons();
   }
 });
 
-async function simpanRPEDokumen() {
-  const mapelId = el("rpe-mapel-id")?.value;
-  const html = el("rpe-output")?.innerHTML?.trim();
-  if (!mapelId || !html) return showToast("Belum ada hasil RPE untuk disimpan.", "error");
-  const mapelObj = mapelList.find((m) => String(m.id) === String(mapelId));
-  const sem = el("rpe-semester")?.value || "Ganjil";
-
-  try {
-    const { error } = await supabaseClient.from("dokumen_perangkat").insert([{
-      user_id: currentUser.id,
-      mapel_id: mapelId,
-      jenis_dokumen: "RPE",
-      judul_dokumen: `RPE ${mapelObj?.nama_mapel || ""} - Semester ${sem}`,
-      konten_html: html,
-    }]);
-    if (error) throw error;
-    await refreshPlanningProgress();
-    showToast("RPE berhasil disimpan ke Arsip!");
-  } catch (err) {
-    showToast(err.message, "error");
-  }
+function renderRpeHistory() {
+  renderHistoryList("rpe-history-list", "RPE", "rpe-output-container", "btn-word-rpe");
 }
 
-// =============================================================================
-// [LOGIC PAGE 4] ALUR TUJUAN PEMBELAJARAN (ATP)
-// =============================================================================
-async function onSelectATPMapel() {
-  const mapelId = el("atp-mapel-id")?.value;
-  if (!mapelId) {
-    activeATPList = [];
-    renderATPView();
-    return;
-  }
-  try {
-    const { data, error } = await supabaseClient
-      .from("atp_tp")
-      .select("*")
-      .eq("mapel_id", mapelId)
-      .order("urutan", { ascending: true });
-    if (error) throw error;
-    activeATPList = data || [];
-  } catch (err) {
-    showToast(err.message, "error");
-    activeATPList = [];
-  }
-  renderATPView();
+// =====================================================================
+// SUBMENU 4: ATP (TAKSONOMI SOLO + FLOWCHART + CRUD)
+// =====================================================================
+function getAtpByMapel(mapelId) {
+  return atpData
+    .filter((t) => t.mapel_id === mapelId)
+    .sort((a, b) => Number(a.urutan || 0) - Number(b.urutan || 0));
 }
 
-function renderATPView() {
-  if (!activeATPList.length) {
-    setHTML("atp-flow-container", `<span class="text-slate-400">Belum ada TP untuk mapel ini. Klik <strong>Analisis CP &rarr; ATP</strong> atau <strong>Tambah TP Manual</strong>.</span>`);
-    setHTML("atp-tbody", `<tr><td colspan="7" class="py-8 text-center text-slate-400">Belum ada data ATP.</td></tr>`);
-    return;
-  }
-
-  const flow = activeATPList
-    .map(
-      (tp, i) => `
-      <div class="px-2.5 py-1.5 rounded-lg border ${String(tp.semester).toLowerCase() === "genap" ? "bg-indigo-50 border-indigo-200 text-indigo-800" : "bg-emerald-50 border-emerald-200 text-emerald-800"} flex items-center gap-1.5">
-        <span class="font-bold">${escapeHTML(tp.kode_tp || `TP-${i + 1}`)}</span>
-        <span class="text-[10px] opacity-80">(${escapeHTML(tp.alokasi_jp || 0)} JP)</span>
-      </div>
-      ${i < activeATPList.length - 1 ? `<span class="text-slate-300 font-bold">&rarr;</span>` : ""}`
-    )
-    .join("");
-  setHTML("atp-flow-container", flow);
-
-  const rows = activeATPList
-    .map(
-      (tp, idx) => `
-      <tr>
-        <td class="py-2.5 px-2 text-center font-semibold text-slate-500">${idx + 1}</td>
-        <td class="py-2.5 px-2">
-          <span class="font-bold text-slate-900 block">${escapeHTML(tp.kode_tp || "-")}</span>
-          <span class="text-[10px] px-1.5 py-0.5 rounded ${String(tp.semester).toLowerCase() === "genap" ? "bg-indigo-100 text-indigo-700" : "bg-emerald-100 text-emerald-700"}">${escapeHTML(tp.semester || "Ganjil")}</span>
-        </td>
-        <td class="py-2.5 px-2">
-          <span class="font-medium text-slate-800 block">${escapeHTML(tp.elemen || "-")}</span>
-          <span class="text-[10px] text-slate-500">${escapeHTML(tp.level_solo || "-")}</span>
-        </td>
-        <td class="py-2.5 px-2 text-slate-700">${escapeHTML(tp.tujuan_pembelajaran || "-")}</td>
-        <td class="py-2.5 px-2 text-slate-600">${escapeHTML(tp.topik_materi || "-")}</td>
-        <td class="py-2.5 px-2 text-center font-bold text-emerald-700">${escapeHTML(tp.alokasi_jp || 0)} JP</td>
-        <td class="py-2.5 px-2 text-center whitespace-nowrap">
-          <button type="button" onclick="openModalATP('${escapeHTML(String(tp.id))}')" class="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-[10px] font-semibold mr-1">Edit</button>
-          <button type="button" onclick="deleteATPItem('${escapeHTML(String(tp.id))}')" class="px-2 py-1 rounded bg-red-50 hover:bg-red-100 text-red-600 text-[10px] font-semibold">Hapus</button>
-        </td>
-      </tr>`
-    )
-    .join("");
-  setHTML("atp-tbody", rows);
-}
-
-async function generateATPViaAI() {
-  const mapelId = el("atp-mapel-id")?.value;
-  const mapelObj = mapelList.find((m) => String(m.id) === String(mapelId));
-  if (!mapelObj) return showToast("Pilih mata pelajaran dulu.", "error");
-  if (!mapelObj.isi_cp?.trim()) return showToast("Teks CP di Submenu 1 masih kosong.", "error");
-
-  const btn = el("btn-generate-atp");
+async function generateAtpAI() {
+  const mid = document.getElementById("atp-mapel-id").value;
+  const m = mapelData.find((x) => x.id === mid);
+  if (!m) return showToast("Pilih mata pelajaran terlebih dahulu.", "error");
+  const st = getMapelSettings(mid);
+  const btn = document.getElementById("btn-generate-atp");
   btn.disabled = true;
   btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Menganalisis CP...</span>`;
-  refreshIcons();
+  if (window.lucide) window.lucide.createIcons();
 
   try {
-    const res = await fetch("/api/ai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jenis: "ATP",
-        mapel: mapelObj.nama_mapel,
-        kelas: mapelObj.kelas,
-        fase: mapelObj.fase,
-        jpPerMinggu: ambilJPPerMingguGuru(mapelId),
-        jumlahTP: el("atp-jumlah-tp").value ? Number(el("atp-jumlah-tp").value) : null,
-        topik: el("atp-topik").value.trim(),
-        referensiCP: mapelObj.isi_cp,
-      }),
+    const rpeDoc = perangkatData.find((d) => d.jenis_dokumen === "RPE" && d.mapel_id === mid);
+    const rpeTeks = rpeDoc ? rpeDoc.konten_html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ") : "";
+    const res = await callAI({
+      jenis: "ATP",
+      mapel: m.nama_mapel,
+      fase: m.fase,
+      kelas: m.kelas,
+      jpPerMinggu: st.jpm,
+      jpPerPertemuan: st.jpp,
+      frekuensiMinggu: formatFrekuensiMinggu(st.jpm, st.jpp, st.pola),
+      menitPerJp: st.mnt,
+      referensiCP: m.isi_cp,
+      rpeTeks,
+      catatanKonteks: document.getElementById("atp-konteks").value.trim(),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Gagal menyusun ATP.");
-    const items = Array.isArray(data.items) ? data.items : [];
+    const items = res.items || [];
     if (!items.length) throw new Error("AI tidak mengembalikan daftar TP.");
 
-    // Ganti TP lama mapel ini dengan hasil analisis baru
-    await supabaseClient.from("atp_tp").delete().eq("mapel_id", mapelId);
-    const rowsToInsert = items.map((it, idx) => ({
+    // Ganti ATP lama untuk mapel ini
+    const hasExisting = getAtpByMapel(mid).length > 0;
+    if (hasExisting && !confirm(`Ditemukan ${items.length} TP baru dari AI. Ganti seluruh TP lama untuk mapel ini?`)) {
+      return;
+    }
+    if (hasExisting) {
+      await supabaseClient.from("atp_tp").delete().eq("mapel_id", mid);
+    }
+
+    const baseRows = items.map((it, i) => ({
       user_id: currentUser.id,
-      mapel_id: mapelId,
-      urutan: Number(it.urutan) || idx + 1,
-      kode_tp: it.kode_tp || `TP-${String(idx + 1).padStart(2, "0")}`,
-      semester: it.semester || (idx < Math.ceil(items.length / 2) ? "Ganjil" : "Genap"),
-      elemen: it.elemen || "",
-      capaian_pembelajaran: it.capaian_pembelajaran || "",
-      level_solo: it.level_solo || "Multistructural",
-      tujuan_pembelajaran: it.tujuan_pembelajaran || "",
-      topik_materi: it.topik_materi || "",
-      strategi_model: it.strategi_model || "",
-      metode_pembelajaran: it.metode_pembelajaran || "",
-      alokasi_jp: Number(it.alokasi_jp) || Math.max(2, ambilJPPerMingguGuru(mapelId)),
+      mapel_id: mid,
+      urutan: i + 1,
+      semester: it.semester || (i < Math.ceil(items.length / 2) ? "Ganjil" : "Genap"),
+      kode_tp: normalizeKodeTp(it.kode_tp, i),
+      elemen: it.elemen || "-",
+      capaian_pembelajaran: it.capaian_pembelajaran || "-",
+      level_solo: it.level_solo || "Relational",
+      tujuan_pembelajaran: it.tujuan_pembelajaran || "-",
+      topik_materi: it.topik_materi || "-",
+      strategi_model: it.strategi_model || "Discovery Learning",
+      metode_pembelajaran: it.metode_pembelajaran || "Diskusi & Praktik",
+      alokasi_jp: Number(it.alokasi_jp) || st.jpp * 2,
     }));
-    const { error } = await supabaseClient.from("atp_tp").insert(rowsToInsert);
+    const { error } = await supabaseClient.from("atp_tp").insert(baseRows);
     if (error) throw error;
 
-    await onSelectATPMapel();
-    await reloadAllData();
-    showToast(`${rowsToInsert.length} TP berhasil disusun & disimpan!`);
+    await fetchAtp();
+    renderAtpView();
+    populateRppTpSelect();
+    populateJurnalTpDropdown();
+    updateProgressBadges();
+    renderDashboard();
+    showToast(`Berhasil menyusun ${items.length} TP (${res.modelUsed || "AI"})!`);
   } catch (err) {
     showToast(err.message, "error");
   } finally {
     btn.disabled = false;
-    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i><span>Analisis CP &rarr; ATP</span>`;
-    refreshIcons();
+    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i> Analisis CP → ATP`;
+    if (window.lucide) window.lucide.createIcons();
   }
 }
 
-function openModalATP(editId = "") {
-  const mapelId = el("atp-mapel-id")?.value;
-  if (!mapelId) return showToast("Pilih mata pelajaran di Submenu 4 terlebih dahulu.", "warning");
-  el("atp-form")?.reset();
-  el("atp-edit-id").value = "";
-  el("atp-urutan").value = activeATPList.length + 1;
-  el("atp-kode").value = `TP-${String(activeATPList.length + 1).padStart(2, "0")}`;
-  el("atp-jp").value = ambilJPPerMingguGuru(mapelId) || 4;
+function renderAtpView() {
+  const mid = document.getElementById("atp-mapel-id").value;
+  const list = getAtpByMapel(mid);
+  const st = mid ? getMapelSettings(mid) : { jpm: 2, jpp: 2, mnt: 45 };
 
-  if (editId) {
-    const tp = activeATPList.find((x) => String(x.id) === String(editId));
-    if (tp) {
-      el("atp-edit-id").value = tp.id;
-      el("atp-kode").value = tp.kode_tp || "";
-      el("atp-urutan").value = tp.urutan || 1;
-      el("atp-semester").value = tp.semester || "Ganjil";
-      el("atp-jp").value = tp.alokasi_jp || 4;
-      el("atp-elemen").value = tp.elemen || "";
-      el("atp-solo").value = tp.level_solo || "Unistructural";
-      el("atp-tp-teks").value = tp.tujuan_pembelajaran || "";
-      el("atp-materi").value = tp.topik_materi || "";
-      el("atp-model").value = tp.strategi_model || "";
-      el("atp-metode").value = tp.metode_pembelajaran || "";
-      el("atp-cp-elemen").value = tp.capaian_pembelajaran || "";
+  // Stats Bar
+  const gj = list.filter((t) => !(t.semester || "").toLowerCase().includes("genap")).reduce((s, t) => s + getEffectiveTpJp(t).jp, 0);
+  const gn = list.filter((t) => (t.semester || "").toLowerCase().includes("genap")).reduce((s, t) => s + getEffectiveTpJp(t).jp, 0);
+  const synced = list.filter((t) => getEffectiveTpJp(t).isSynced).length;
+  document.getElementById("atp-stats-bar").innerHTML = `
+    <span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold">Total: ${list.length} TP</span>
+    <span class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 font-semibold">Ganjil: ${gj} JP (±${Math.ceil(gj / st.jpp)} pert)</span>
+    <span class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-800 font-semibold">Genap: ${gn} JP (±${Math.ceil(gn / st.jpp)} pert)</span>
+    <span class="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 font-semibold">Tersinkron Prosem: ${synced} TP</span>
+  `;
+
+  // Flowchart Grid 3 kolom dengan anak panah
+  const fc = document.getElementById("atp-flowchart-container");
+  if (!list.length) {
+    fc.innerHTML = `<p class="text-xs text-slate-400 py-6 text-center">Belum ada TP untuk ditampilkan. Klik <strong>Analisis CP → ATP</strong> atau <strong>+ Tambah TP</strong>.</p>`;
+  } else {
+    let html = `<table style="border-collapse:collapse;width:100%;font-size:12px;">`;
+    for (let i = 0; i < list.length; i += 3) {
+      const row = list.slice(i, i + 3);
+      html += `<tr>`;
+      for (let c = 0; c < 3; c++) {
+        const tp = row[c];
+        if (tp) {
+          const eff = getEffectiveTpJp(tp);
+          const isGanjil = !(tp.semester || "").toLowerCase().includes("genap");
+          const bg = isGanjil ? "#ecfdf5" : "#eff6ff";
+          const br = isGanjil ? "#059669" : "#2563eb";
+          html += `<td style="border:2px solid ${br};background:${bg};padding:10px;border-radius:8px;vertical-align:top;width:30%;">
+            <div style="font-weight:700;color:${br};margin-bottom:4px;">${escapeHTML(tp.kode_tp || "TP")} • ${escapeHTML(tp.semester)} • ${eff.jp} JP${eff.isSynced && eff.jp !== eff.atpJp ? ` <span style="font-size:10px;color:#b45309;">(ATP ${eff.atpJp})</span>` : ""}</div>
+            <div style="font-weight:600;color:#0f172a;margin-bottom:3px;">${escapeHTML(tp.topik_materi)}</div>
+            <div style="font-size:10px;color:#475569;">SOLO: ${escapeHTML(tp.level_solo || "-")}</div>
+          </td>`;
+        } else {
+          html += `<td style="width:30%;"></td>`;
+        }
+        if (c < 2) {
+          const hasArrow = row[c] && row[c + 1];
+          html += `<td style="text-align:center;font-size:18px;font-weight:bold;color:#64748b;width:5%;">${hasArrow ? "➔" : ""}</td>`;
+        }
+      }
+      html += `</tr>`;
+      if (i + 3 < list.length) {
+        html += `<tr><td colspan="5" style="text-align:center;font-size:16px;font-weight:bold;color:#64748b;padding:4px 0;">⬇</td></tr>`;
+      }
     }
+    html += `</table>`;
+    fc.innerHTML = html;
   }
-  el("modal-atp")?.classList.remove("hidden");
-  refreshIcons();
-}
 
-function closeModalATP() {
-  el("modal-atp")?.classList.add("hidden");
-}
-
-el("atp-form")?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const mapelId = el("atp-mapel-id")?.value;
-  if (!mapelId) return;
-  const editId = el("atp-edit-id").value;
-  const payload = {
-    user_id: currentUser.id,
-    mapel_id: mapelId,
-    kode_tp: el("atp-kode").value.trim(),
-    urutan: Number(el("atp-urutan").value) || 1,
-    semester: el("atp-semester").value,
-    alokasi_jp: Number(el("atp-jp").value) || 2,
-    elemen: el("atp-elemen").value.trim(),
-    level_solo: el("atp-solo").value,
-    tujuan_pembelajaran: el("atp-tp-teks").value.trim(),
-    topik_materi: el("atp-materi").value.trim(),
-    strategi_model: el("atp-model").value.trim(),
-    metode_pembelajaran: el("atp-metode").value.trim(),
-    capaian_pembelajaran: el("atp-cp-elemen").value.trim(),
-  };
-
-  try {
-    const res = editId
-      ? await supabaseClient.from("atp_tp").update(payload).eq("id", editId)
-      : await supabaseClient.from("atp_tp").insert([payload]);
-    if (res.error) throw res.error;
-    closeModalATP();
-    await onSelectATPMapel();
-    populateJurnalCPDropdown();
-    showToast("TP berhasil disimpan!");
-  } catch (err) {
-    showToast(err.message, "error");
+  // Tabel 7 kolom + Prosem JP
+  const tbody = document.getElementById("atp-tbody");
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="py-8 text-center text-slate-400">Belum ada data ATP.</td></tr>`;
+    return;
   }
-});
-
-async function deleteATPItem(id) {
-  if (!confirm("Hapus Tujuan Pembelajaran ini?")) return;
-  try {
-    const { error } = await supabaseClient.from("atp_tp").delete().eq("id", id);
-    if (error) throw error;
-    await onSelectATPMapel();
-    showToast("TP dihapus.");
-  } catch (err) {
-    showToast(err.message, "error");
-  }
-}
-
-// =============================================================================
-// [LOGIC PAGE 5] PROTA & PROMES (MINGGU DINAMIS 4/5 PEKAN + AUTO-FIT JP)
-// =============================================================================
-function hitungJumlahMingguBulan(tahun, bulanIndex0Sampai11) {
-  const lastDay = new Date(tahun, bulanIndex0Sampai11 + 1, 0).getDate();
-  let jumlahSenin = 0;
-  for (let d = 1; d <= lastDay; d++) {
-    if (new Date(tahun, bulanIndex0Sampai11, d).getDay() === 1) jumlahSenin++;
-  }
-  return jumlahSenin >= 5 ? 5 : 4;
-}
-
-function renderPengaturanMingguBulan() {
-  const container = el("prota-minggu-container");
-  if (!container) return;
-
-  const semester = el("prota-semester-select")?.value || "Ganjil";
-  const tahun = parseInt(el("prota-tahun-input")?.value || "2026", 10);
-  const daftarBulan =
-    semester === "Ganjil"
-      ? [
-          { nama: "Juli", idx: 6 },
-          { nama: "Agustus", idx: 7 },
-          { nama: "September", idx: 8 },
-          { nama: "Oktober", idx: 9 },
-          { nama: "November", idx: 10 },
-          { nama: "Desember", idx: 11 },
-        ]
-      : [
-          { nama: "Januari", idx: 0 },
-          { nama: "Februari", idx: 1 },
-          { nama: "Maret", idx: 2 },
-          { nama: "April", idx: 3 },
-          { nama: "Mei", idx: 4 },
-          { nama: "Juni", idx: 5 },
-        ];
-
-  container.innerHTML = daftarBulan
-    .map((b) => {
-      const jml = hitungJumlahMingguBulan(tahun, b.idx);
+  tbody.innerHTML = list
+    .map((tp, idx) => {
+      const eff = getEffectiveTpJp(tp);
       return `
-        <div class="bg-white border border-slate-200 rounded-lg p-2 flex flex-col gap-1">
-          <span class="text-[11px] font-bold text-slate-700">${b.nama}</span>
-          <select data-bulan="${b.nama}" class="prota-minggu-input w-full px-2 py-1 rounded border border-slate-300 text-[11px] bg-white">
-            <option value="4" ${jml === 4 ? "selected" : ""}>4 Minggu</option>
-            <option value="5" ${jml === 5 ? "selected" : ""}>5 Minggu</option>
-          </select>
-        </div>`;
+      <tr class="hover:bg-slate-50 align-top">
+        <td class="py-2.5 px-2.5 text-center font-bold">${tp.urutan || idx + 1}<br><span class="text-[10px] font-medium px-1.5 py-0.5 rounded ${tp.semester === "Genap" ? "bg-blue-50 text-blue-700" : "bg-emerald-50 text-emerald-700"}">${escapeHTML(tp.semester)}</span></td>
+        <td class="py-2.5 px-2.5">${escapeHTML(tp.elemen || "-")}</td>
+        <td class="py-2.5 px-2.5"><strong class="text-emerald-700">${escapeHTML(tp.kode_tp || "TP")}</strong> <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">${escapeHTML(tp.level_solo || "-")}</span><br>${escapeHTML(tp.tujuan_pembelajaran)}</td>
+        <td class="py-2.5 px-2.5 font-medium">${escapeHTML(tp.topik_materi)}</td>
+        <td class="py-2.5 px-2.5 text-slate-600">${escapeHTML(tp.strategi_model || "-")}<br><span class="text-[11px]">${escapeHTML(tp.metode_pembelajaran || "")}</span></td>
+        <td class="py-2.5 px-2.5 text-center font-semibold">${tp.alokasi_jp} JP</td>
+        <td class="py-2.5 px-2.5 text-center">${eff.isSynced ? `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">${eff.jp} JP</span>` : `<span class="text-slate-400">-</span>`}</td>
+        <td class="py-2.5 px-2.5 text-center whitespace-nowrap space-x-1">
+          <button onclick="moveTp('${tp.id}', -1)" title="Naik" class="p-1 text-slate-500 hover:text-slate-900">▲</button>
+          <button onclick="moveTp('${tp.id}', 1)" title="Turun" class="p-1 text-slate-500 hover:text-slate-900">▼</button>
+          <button onclick="openTpModal('${tp.id}')" title="Edit" class="p-1 text-emerald-600 hover:text-emerald-800"><i data-lucide="pencil" class="w-3.5 h-3.5 inline"></i></button>
+          <button onclick="deleteTp('${tp.id}')" title="Hapus" class="p-1 text-rose-500 hover:text-rose-700"><i data-lucide="trash-2" class="w-3.5 h-3.5 inline"></i></button>
+        </td>
+      </tr>`;
     })
     .join("");
+  if (window.lucide) window.lucide.createIcons();
 }
 
-function getStrukturBulanMinggu() {
-  const hasil = [];
-  document.querySelectorAll(".prota-minggu-input").forEach((node) => {
-    hasil.push({
-      bulan: node.getAttribute("data-bulan"),
-      jumlahMinggu: parseInt(node.value, 10) || 4,
-    });
-  });
-  return hasil;
+function openTpModal(id = null) {
+  const mid = document.getElementById("atp-mapel-id").value;
+  if (!mid) return showToast("Pilih mata pelajaran dulu.", "warning");
+  document.getElementById("tp-form").reset();
+  document.getElementById("tp-id").value = "";
+  if (id) {
+    const tp = atpData.find((x) => x.id === id);
+    if (!tp) return;
+    document.getElementById("modal-tp-title").textContent = "Edit Tujuan Pembelajaran";
+    document.getElementById("tp-id").value = tp.id;
+    document.getElementById("tp-kode").value = tp.kode_tp || "TP-01";
+    document.getElementById("tp-semester").value = tp.semester || "Ganjil";
+    document.getElementById("tp-urutan").value = tp.urutan || 1;
+    document.getElementById("tp-solo").value = tp.level_solo || "Relational";
+    document.getElementById("tp-elemen").value = tp.elemen || "";
+    document.getElementById("tp-cp").value = tp.capaian_pembelajaran || "";
+    document.getElementById("tp-tp").value = tp.tujuan_pembelajaran || "";
+    document.getElementById("tp-topik").value = tp.topik_materi || "";
+    document.getElementById("tp-strategi").value = tp.strategi_model || "Discovery Learning";
+    document.getElementById("tp-metode").value = tp.metode_pembelajaran || "";
+    document.getElementById("tp-jp").value = tp.alokasi_jp || 6;
+    const eff = getEffectiveTpJp(tp);
+    document.getElementById("tp-jp-prosem").value = eff.isSynced ? eff.jp : "";
+  } else {
+    const nextNum = getAtpByMapel(mid).length + 1;
+    document.getElementById("modal-tp-title").textContent = "Tambah Tujuan Pembelajaran";
+    document.getElementById("tp-kode").value = `TP-${String(nextNum).padStart(2, "0")}`;
+    document.getElementById("tp-urutan").value = nextNum;
+    const st = getMapelSettings(mid);
+    document.getElementById("tp-jp").value = st.jpp * 2;
+  }
+  document.getElementById("modal-tp").classList.remove("hidden");
 }
 
-/**
- * Penyeimbang JP otomatis agar total TP pas dengan kapasitas KBM semester.
- */
-function seimbangkanTPUntukProsem(daftarTP, kapasitasJP, jpPerMinggu) {
-  const step = Math.max(1, Number(jpPerMinggu) || 2);
-  const targetJP = Math.floor(Math.max(0, Number(kapasitasJP) || 0) / step) * step;
+function closeTpModal() {
+  document.getElementById("modal-tp").classList.add("hidden");
+}
 
-  const tpAktif = (daftarTP || []).map((tp) => {
-    const jpAsli = Number(tp.alokasi_jp) || step;
-    const jpBulat = Math.max(step, Math.round(jpAsli / step) * step);
-    return { ...tp, jp_asli: jpAsli, alokasi_jp: jpBulat };
-  });
+document.getElementById("tp-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const mid = document.getElementById("atp-mapel-id").value;
+  const id = document.getElementById("tp-id").value;
+  const jpProsemRaw = document.getElementById("tp-jp-prosem").value;
+  const jpProsem = jpProsemRaw !== "" && Number(jpProsemRaw) > 0 ? Number(jpProsemRaw) : null;
 
-  const tpDikeluarkan = [];
-  const totalOf = (arr) => arr.reduce((sum, tp) => sum + (Number(tp.alokasi_jp) || 0), 0);
-  const totalAwal = (daftarTP || []).reduce((sum, tp) => sum + (Number(tp.alokasi_jp) || 0), 0);
+  const basePayload = {
+    user_id: currentUser.id,
+    mapel_id: mid,
+    kode_tp: normalizeKodeTp(document.getElementById("tp-kode").value),
+    semester: document.getElementById("tp-semester").value,
+    urutan: Number(document.getElementById("tp-urutan").value) || 1,
+    level_solo: document.getElementById("tp-solo").value,
+    elemen: document.getElementById("tp-elemen").value.trim() || "-",
+    capaian_pembelajaran: document.getElementById("tp-cp").value.trim() || "-",
+    tujuan_pembelajaran: document.getElementById("tp-tp").value.trim(),
+    topik_materi: document.getElementById("tp-topik").value.trim(),
+    strategi_model: document.getElementById("tp-strategi").value.trim() || "Discovery Learning",
+    metode_pembelajaran: document.getElementById("tp-metode").value.trim() || "Diskusi",
+    alokasi_jp: Number(document.getElementById("tp-jp").value) || 6,
+  };
+  const fullPayload = { ...basePayload, jp_prosem: jpProsem };
 
-  if (!tpAktif.length || targetJP === 0) {
-    return { tpAktif, tpDikeluarkan, totalAwal, totalAkhir: 0, selisihAwal: targetJP - totalAwal };
-  }
-
-  while (totalOf(tpAktif) > targetJP && tpAktif.length > 1) {
-    tpDikeluarkan.unshift(tpAktif.pop());
-  }
-  if (totalOf(tpAktif) > targetJP && tpAktif.length === 1) {
-    tpAktif[0].alokasi_jp = targetJP;
-  }
-
-  let sisa = targetJP - totalOf(tpAktif);
-  while (sisa >= step) {
-    let idxTarget = tpAktif.length - 1;
-    for (let i = tpAktif.length - 2; i >= 0; i--) {
-      if (tpAktif[i].alokasi_jp < tpAktif[idxTarget].alokasi_jp) idxTarget = i;
+  let res;
+  if (id) {
+    res = await supabaseClient.from("atp_tp").update(fullPayload).eq("id", id).select();
+    if (res.error && /column.*does not exist/i.test(res.error.message)) {
+      res = await supabaseClient.from("atp_tp").update(basePayload).eq("id", id).select();
     }
-    tpAktif[idxTarget].alokasi_jp += step;
-    sisa -= step;
+  } else {
+    res = await supabaseClient.from("atp_tp").insert([fullPayload]).select();
+    if (res.error && /column.*does not exist/i.test(res.error.message)) {
+      res = await supabaseClient.from("atp_tp").insert([basePayload]).select();
+    }
   }
+  if (res.error) return showToast(res.error.message, "error");
 
-  return { tpAktif, tpDikeluarkan, totalAwal, totalAkhir: totalOf(tpAktif), selisihAwal: targetJP - totalAwal };
+  if (jpProsem) {
+    await persistProsemSyncMap(mid, [{ id: res.data?.[0]?.id || id, kode_tp: basePayload.kode_tp, semester: basePayload.semester, jp_prosem: jpProsem }]);
+  }
+  closeTpModal();
+  await fetchAtp();
+  renderAtpView();
+  populateRppTpSelect();
+  populateJurnalTpDropdown();
+  updateProgressBadges();
+  renderDashboard();
+  showToast("TP berhasil disimpan!");
+});
+
+async function moveTp(id, dir) {
+  const mid = document.getElementById("atp-mapel-id").value;
+  const list = getAtpByMapel(mid);
+  const idx = list.findIndex((t) => t.id === id);
+  const swapIdx = idx + dir;
+  if (idx < 0 || swapIdx < 0 || swapIdx >= list.length) return;
+  const a = list[idx], b = list[swapIdx];
+  await supabaseClient.from("atp_tp").update({ urutan: swapIdx + 1 }).eq("id", a.id);
+  await supabaseClient.from("atp_tp").update({ urutan: idx + 1 }).eq("id", b.id);
+  await fetchAtp();
+  renderAtpView();
 }
 
-async function onSelectProtaMapel() {
-  const mapelId = el("prota-mapel-id")?.value;
-  if (!mapelId) {
-    setText("prota-atp-status", "Pilih mapel untuk memeriksa kapasitas JP & daftar ATP.");
-    cacheProtaTPList = [];
-    return;
-  }
-
-  const jp = ambilJPPerMingguGuru(mapelId);
-  if (el("prota-jp-input") && jp > 0) el("prota-jp-input").value = jp;
-
-  try {
-    const { data } = await supabaseClient
-      .from("atp_tp")
-      .select("*")
-      .eq("mapel_id", mapelId)
-      .order("urutan", { ascending: true });
-    cacheProtaTPList = data || [];
-  } catch {
-    cacheProtaTPList = [];
-  }
-
-  const totalATPJP = cacheProtaTPList.reduce((s, t) => s + (Number(t.alokasi_jp) || 0), 0);
-  setHTML(
-    "prota-atp-status",
-    cacheProtaTPList.length
-      ? `Ditemukan <strong>${cacheProtaTPList.length} TP</strong> (Total ${totalATPJP} JP) • JP aktif: <strong>${jp || "-"} JP/mgg</strong>`
-      : `⚠ Belum ada TP di Submenu 4. AI akan menurunkan TP otomatis dari CP Submenu 1.`
-  );
-
-  const saved = dokumenList.find(
-    (d) => String(d.mapel_id) === String(mapelId) && d.jenis_dokumen === "PROTA_PROMES"
-  );
-  if (saved) {
-    setHTML("prota-output", saved.konten_html || "");
-    el("btn-simpan-prota-arsip").disabled = false;
-    el("btn-word-prota").disabled = false;
-  }
+async function deleteTp(id) {
+  if (!confirm("Hapus TP ini?")) return;
+  await supabaseClient.from("atp_tp").delete().eq("id", id);
+  await fetchAtp();
+  renderAtpView();
+  populateRppTpSelect();
+  renderDashboard();
 }
 
-function jalankanAutoFitProsemLokal() {
-  const mapelId = el("prota-mapel-id")?.value;
-  const mapelObj = mapelList.find((m) => String(m.id) === String(mapelId));
-  if (!mapelObj) return showToast("Pilih mata pelajaran terlebih dahulu.", "warning");
-  if (!cacheProtaTPList.length) return showToast("Belum ada TP di Submenu 4 untuk diseimbangkan.", "warning");
-
-  const semester = el("prota-semester-select")?.value || "Ganjil";
-  const jpPerMinggu = Number(el("prota-jp-input")?.value) || ambilJPPerMingguGuru(mapelId) || 2;
-  const struktur = getStrukturBulanMinggu();
-  const totalPekanKalender = struktur.reduce((s, b) => s + b.jumlahMinggu, 0);
-  const pekanEfektifEst = Math.max(1, totalPekanKalender - 7); // estimasi awal 7 pekan non-efektif
-  const kapasitasJP = pekanEfektifEst * jpPerMinggu;
-
-  const tpSemester = cacheProtaTPList.filter(
-    (t) => String(t.semester || "Ganjil").toLowerCase() === semester.toLowerCase()
-  );
-  const targetList = tpSemester.length ? tpSemester : cacheProtaTPList;
-  const hasil = seimbangkanTPUntukProsem(targetList, kapasitasJP, jpPerMinggu);
-  cacheProtaAutoFit = hasil;
-
-  const infoAlert = hasil.tpDikeluarkan.length
-    ? `<p style="color:#b45309; background:#fef3c7; border:1px solid #fcd34d; padding:8px; border-radius:6px;">⚠ Kapasitas KBM terbatas: <strong>${hasil.tpDikeluarkan.length} TP akhir</strong> disisihkan sementara (${hasil.tpDikeluarkan.map((t) => escapeHTML(t.kode_tp)).join(", ")}).</p>`
-    : `<p style="color:#065f46; background:#ecfdf5; border:1px solid #a7f3d0; padding:8px; border-radius:6px;">✓ Semua TP berhasil diseimbangkan ke kapasitas <strong>${hasil.totalAkhir} JP</strong> (${pekanEfektifEst} pekan efektif &times; ${jpPerMinggu} JP/mgg; total kalender ${totalPekanKalender} pekan).</p>`;
-
-  const rows = hasil.tpAktif
-    .map(
-      (tp, i) => `
-      <tr>
-        <td style="text-align:center;">${i + 1}</td>
-        <td><strong>${escapeHTML(tp.kode_tp)}</strong></td>
-        <td>${escapeHTML(tp.tujuan_pembelajaran || tp.topik_materi || "-")}</td>
-        <td style="text-align:center;">${tp.jp_asli} JP</td>
-        <td style="text-align:center; font-weight:bold; color:#047857;">${tp.alokasi_jp} JP</td>
-      </tr>`
-    )
+function downloadAtpWord() {
+  const mid = document.getElementById("atp-mapel-id").value;
+  const m = mapelData.find((x) => x.id === mid);
+  const list = getAtpByMapel(mid);
+  if (!m || !list.length) return showToast("Belum ada data ATP untuk diunduh.", "warning");
+  const st = getMapelSettings(mid);
+  const flowchartHtml = document.getElementById("atp-flowchart-container").innerHTML;
+  const rowsHtml = list
+    .map((tp) => {
+      const eff = getEffectiveTpJp(tp);
+      return `<tr>
+        <td>${escapeHTML(tp.elemen || "-")}</td>
+        <td>${escapeHTML(tp.capaian_pembelajaran || "-")}</td>
+        <td><strong>${escapeHTML(tp.kode_tp || "TP")}</strong> (${escapeHTML(tp.level_solo || "-")})<br>${escapeHTML(tp.tujuan_pembelajaran)}</td>
+        <td>${escapeHTML(tp.topik_materi)}</td>
+        <td>${escapeHTML(tp.strategi_model || "-")}</td>
+        <td>${escapeHTML(tp.metode_pembelajaran || "-")}</td>
+        <td style="text-align:center;">${eff.jp} JP${eff.isSynced && eff.jp !== eff.atpJp ? `<br><small>(ATP: ${eff.atpJp})</small>` : ""}</td>
+      </tr>`;
+    })
     .join("");
-
-  setHTML(
-    "prota-output",
-    `<h3>Pratinjau Auto-Fit Alokasi JP — ${escapeHTML(mapelObj.nama_mapel)} (${escapeHTML(semester)})</h3>
-     ${infoAlert}
-     <table>
-       <thead>
-         <tr><th>No</th><th>Kode</th><th>Tujuan Pembelajaran</th><th>JP Awal</th><th>JP Auto-Fit</th></tr>
-       </thead>
-       <tbody>${rows}</tbody>
-     </table>
-     <p><em>Klik <strong>Terapkan Auto-Fit ke ATP</strong> untuk memperbarui JP di database, atau klik <strong>Proses AI</strong> untuk mencetak matriks Prota &amp; Promes lengkap.</em></p>`
-  );
-  el("btn-simpan-autofit-atp").disabled = !hasil.tpAktif.length;
-  el("btn-simpan-prota-arsip").disabled = false;
-  el("btn-word-prota").disabled = false;
-  showToast("Auto-Fit lokal selesai dihitung!");
+  const html = `<h3>ALUR TUJUAN PEMBELAJARAN (ATP)</h3>
+    <p><strong>Mata Pelajaran:</strong> ${escapeHTML(m.nama_mapel)} | <strong>Fase/Kelas:</strong> ${escapeHTML(m.fase)} / ${escapeHTML(m.kelas)} | <strong>Waktu:</strong> ${st.jpm} JP/minggu (${st.jpp} JP/pertemuan)</p>
+    <h4>I. Bagan Alur Visual</h4>${flowchartHtml}
+    <h4>II. Matriks Rincian ATP</h4>
+    <table><thead><tr><th>Elemen</th><th>Capaian Pembelajaran</th><th>Kode & TP</th><th>Materi</th><th>Model/Strategi</th><th>Metode</th><th>JP</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
+  exportHtmlAsWord(html, `ATP_${m.nama_mapel}`, true);
 }
 
-async function simpanPenyesuaianProsemKeATP() {
-  if (!cacheProtaAutoFit?.tpAktif?.length) return showToast("Jalankan Auto-Fit terlebih dahulu.", "warning");
-  try {
-    for (const tp of cacheProtaAutoFit.tpAktif) {
-      await supabaseClient.from("atp_tp").update({ alokasi_jp: tp.alokasi_jp }).eq("id", tp.id);
-    }
-    showToast("Alokasi JP hasil Auto-Fit berhasil disimpan ke tabel ATP!");
-    await onSelectProtaMapel();
-    await reloadAllData();
-  } catch (err) {
-    showToast(err.message, "error");
-  }
-}
-
-async function prosesGenerateProtaPromes() {
-  const mapelId = el("prota-mapel-id")?.value;
-  const mapelObj = mapelList.find((m) => String(m.id) === String(mapelId));
-  if (!mapelObj) return showToast("Pilih mata pelajaran terlebih dahulu.", "warning");
-
-  const kaldikId = el("prota-kaldik-id")?.value;
-  const kaldikObj = kaldikList.find((k) => String(k.id) === String(kaldikId));
-  const semester = el("prota-semester-select")?.value || "Ganjil";
-  const jpPerMinggu = Number(el("prota-jp-input")?.value) || ambilJPPerMingguGuru(mapelId) || 2;
-  const strukturBulanMinggu = getStrukturBulanMinggu();
-  const daftarATPText = cacheProtaTPList
-    .map(
-      (t) =>
-        `[${t.kode_tp}] Semester ${t.semester || "Ganjil"} | Elemen: ${t.elemen || "-"} | TP: ${t.tujuan_pembelajaran} | Materi: ${t.topik_materi || "-"} | Alokasi: ${t.alokasi_jp || jpPerMinggu} JP`
-    )
-    .join("\n");
-
-  const btn = el("btn-generate-prota");
-  btn.disabled = true;
-  btn.textContent = "Menyusun...";
-
-  try {
-    const res = await fetch("/api/ai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jenis: "PROTA_PROMES",
-        mapel: mapelObj.nama_mapel,
-        kelas: mapelObj.kelas,
-        fase: mapelObj.fase,
-        tahunAjaran: mapelObj.tahun_ajaran || `${el("prota-tahun-input")?.value || "2026"}/${Number(el("prota-tahun-input")?.value || 2026) + 1}`,
-        semester,
-        cakupanProta: "Ganjil & Genap",
-        jpPerMinggu,
-        daftarATP: daftarATPText,
-        daftarTP: daftarATPText,
-        strukturBulanMinggu,
-        kaldikTeks: kaldikObj?.isi_teks || kaldikObj?.keterangan || el("prota-catatan-kaldik")?.value || "",
-        catatanKaldik: el("prota-catatan-kaldik")?.value || "",
-        referensiCP: mapelObj.isi_cp || "",
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Gagal menyusun Prota & Promes.");
-    setHTML("prota-output", data.result || "<p>Tidak ada hasil.</p>");
-    el("btn-simpan-prota-arsip").disabled = false;
-    el("btn-word-prota").disabled = false;
-    showToast("Prota & Promes berhasil disusun!");
-  } catch (err) {
-    showToast(err.message, "error");
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "Proses AI";
-  }
-}
-
-async function simpanProtaPromesKeArsip() {
-  const mapelId = el("prota-mapel-id")?.value;
-  const html = el("prota-output")?.innerHTML?.trim();
-  if (!mapelId || !html) return showToast("Belum ada hasil Prota & Promes.", "warning");
-  const mapelObj = mapelList.find((m) => String(m.id) === String(mapelId));
-  try {
-    const { error } = await supabaseClient.from("dokumen_perangkat").insert([{
-      user_id: currentUser.id,
-      mapel_id: mapelId,
-      jenis_dokumen: "PROTA_PROMES",
-      judul_dokumen: `Prota & Promes ${mapelObj?.nama_mapel || ""}`,
-      konten_html: html,
-    }]);
-    if (error) throw error;
-    await refreshPlanningProgress();
-    showToast("Prota & Promes berhasil disimpan ke Arsip!");
-  } catch (err) {
-    showToast(err.message, "error");
-  }
-}
-
-// =============================================================================
-// [LOGIC PAGE 6] MODUL AJAR / RPP PEMBELAJARAN MENDALAM (M5.LK2 & LK 3)
-// =============================================================================
-const INDIKATOR_VERIFIKASI_LK = [
-  "Identitas satuan pendidikan, guru, kelas, & alokasi JP sesuai input pengajar",
-  "8 Dimensi Profil Lulusan relevan & nyata dikuatkan dalam aktivitas",
-  "Keselarasan CP (Kepka 046/2025), TP, langkah belajar, dan asesmen",
-  "Kerangka PM lengkap: Praktik Pedagogis, Kemitraan, Lingkungan, Digital",
-  "Pengalaman belajar eksplisit: Memahami – Mengaplikasi – Merefleksi",
-  "Prinsip PM tampak jelas: Berkesadaran, Bermakna, Menggembirakan",
-  "Interaksi saling memuliakan (verbal & nonverbal) tergambar di langkah inti",
-  "Asesmen lengkap: Diagnostik, Formatif, Sumatif (tanpa skor/poin kaku pada LK 3)",
-  "Format Lampiran LK 3 (Bukti, Catatan, & Refleksi Guru) siap dipakai observer",
-  "Rincian alokasi menit tiap pertemuan pas sesuai jumlah JP × menit/JP",
-];
-
-function renderChecklistKesiapanLK() {
-  const box = el("modul-checklist-lk");
-  if (!box) return;
-  box.innerHTML = INDIKATOR_VERIFIKASI_LK.map(
-    (teks, idx) => `
-      <label class="flex items-start gap-2 bg-white border border-emerald-100 rounded-lg p-2 cursor-pointer">
-        <input type="checkbox" class="mt-0.5 modul-cek-lk" data-idx="${idx}" checked />
-        <span>${escapeHTML(teks)}</span>
-      </label>`
-  ).join("");
-}
-
-function muatOpsiMapelModulAjar() {
-  cacheMapelModul = [...mapelList];
-  const sel = el("modul-mapel");
-  if (!sel) return;
-  const prev = sel.value;
-  sel.innerHTML =
-    `<option value="">-- Pilih Mapel --</option>` +
-    cacheMapelModul
-      .map((m) => `<option value="${escapeHTML(String(m.id))}">${escapeHTML(m.nama_mapel)} (${escapeHTML(m.kelas || m.fase || "-")})</option>`)
-      .join("");
-  if (prev && cacheMapelModul.some((m) => String(m.id) === String(prev))) sel.value = prev;
-}
-
-async function muatTPUntukModulAjar() {
-  const mapelId = el("modul-mapel")?.value;
-  const selTP = el("modul-tp");
-  if (!selTP) return;
-  selTP.innerHTML = `<option value="">-- Pilih Kode TP --</option>`;
-  if (!mapelId) return;
-
-  const jpAktif = ambilJPPerMingguGuru(mapelId);
-  if (el("modul-jp-minggu")) el("modul-jp-minggu").value = jpAktif > 0 ? jpAktif : "";
-
-  try {
-    const { data, error } = await supabaseClient
-      .from("atp_tp")
-      .select("*")
-      .eq("mapel_id", mapelId)
-      .order("urutan", { ascending: true });
-    if (error) throw error;
-    cacheATPModul = data || [];
-    selTP.innerHTML =
-      `<option value="">-- Pilih Kode TP --</option>` +
-      cacheATPModul
-        .map(
-          (tp) =>
-            `<option value="${escapeHTML(String(tp.id))}">[${escapeHTML(tp.kode_tp || "TP")}] (${escapeHTML(tp.semester || "-")}, ${escapeHTML(tp.alokasi_jp || "-")} JP) — ${escapeHTML((tp.topik_materi || tp.tujuan_pembelajaran || "").slice(0, 65))}</option>`
-        )
-        .join("");
-  } catch (err) {
-    showToast("Gagal memuat daftar ATP: " + err.message, "error");
-  }
-  updateRingkasanMenitModul();
-}
-
-function terapkanTPKeFormModul() {
-  const tpId = el("modul-tp")?.value;
-  const tp = cacheATPModul.find((x) => String(x.id) === String(tpId));
-  if (!tp) return;
-  el("modul-alokasi-jp").value = tp.alokasi_jp || "";
-  el("modul-model").value = tp.strategi_model || "";
-  el("modul-metode").value = tp.metode_pembelajaran || "";
-  hitungUlangPertemuanModul();
-}
-
-function hitungUlangPertemuanModul() {
-  const totalJP = Number(el("modul-alokasi-jp")?.value) || 0;
-  const jpPerMgg = Number(el("modul-jp-minggu")?.value) || 0;
-  if (totalJP > 0 && jpPerMgg > 0 && el("modul-pertemuan")) {
-    el("modul-pertemuan").value = Math.max(1, Math.ceil(totalJP / jpPerMgg));
-  }
-  updateRingkasanMenitModul();
-}
-
-function updateRingkasanMenitModul() {
-  const totalJP = Number(el("modul-alokasi-jp")?.value) || 0;
-  const pertemuan = Number(el("modul-pertemuan")?.value) || 1;
-  const menitPerJP = Number(el("modul-menit-jp")?.value) || 45;
-  if (totalJP <= 0) {
-    setText("modul-ringkasan-menit", "Isi Total JP TP dan JP/minggu untuk menghitung total menit.");
+// =====================================================================
+// SUBMENU 5: PROTA & PROMES (+ EDITOR KONDISIAN JP)
+// =====================================================================
+function renderProtaJpEditor() {
+  const mid = document.getElementById("prota-mapel-id").value;
+  const smtFilter = document.getElementById("prota-semester").value;
+  const badge = document.getElementById("prota-waktu-badge");
+  const tbody = document.getElementById("prota-jp-editor-tbody");
+  if (!mid) {
+    badge.textContent = "Pilih mata pelajaran terlebih dahulu.";
+    tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-400">Belum ada mapel dipilih.</td></tr>`;
     return;
   }
-  const totalMenit = totalJP * menitPerJP;
-  const menitPerPertemuan = Math.round(totalMenit / Math.max(1, pertemuan));
-  setText(
-    "modul-ringkasan-menit",
-    `Estimasi: ${totalJP} JP × ${menitPerJP} mnt = ${totalMenit} mnt (${pertemuan} pertemuan @ ±${menitPerPertemuan} mnt).`
-  );
+  const st = getMapelSettings(mid);
+  badge.innerHTML = `<strong>Pengaturan Waktu Mapel:</strong> ${st.jpm} JP/minggu • <strong>${st.jpp} JP/pertemuan</strong> (${formatFrekuensiMinggu(st.jpm, st.jpp, st.pola)}) • ${st.mnt} menit/JP.`;
+
+  let list = getAtpByMapel(mid);
+  if (smtFilter === "Ganjil") list = list.filter((t) => !(t.semester || "").toLowerCase().includes("genap"));
+  if (smtFilter === "Genap") list = list.filter((t) => (t.semester || "").toLowerCase().includes("genap"));
+
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-400">Belum ada TP untuk semester ini di Submenu 4 (ATP).</td></tr>`;
+    document.getElementById("prota-jp-total-atp").textContent = "0";
+    document.getElementById("prota-jp-total-prosem").textContent = "0";
+    return;
+  }
+
+  let totAtp = 0, totProsem = 0;
+  tbody.innerHTML = list
+    .map((tp) => {
+      const eff = getEffectiveTpJp(tp);
+      totAtp += Number(tp.alokasi_jp || 0);
+      totProsem += eff.jp;
+      const dist = hitungDistribusiPertemuan(eff.jp, st.jpp, st.mnt, st.pola);
+      const diff = eff.jp - Number(tp.alokasi_jp || 0);
+      const statusHtml = eff.isSynced
+        ? `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">Tersinkron ${diff !== 0 ? `(${diff > 0 ? "+" : ""}${diff} JP)` : ""}</span>`
+        : `<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">Default ATP</span>`;
+      return `
+      <tr class="hover:bg-slate-50">
+        <td class="py-2 px-2.5 font-bold text-emerald-700">${escapeHTML(tp.kode_tp || "TP")}</td>
+        <td class="py-2 px-2.5">${escapeHTML(tp.semester)}</td>
+        <td class="py-2 px-2.5 max-w-xs truncate">${escapeHTML(tp.topik_materi)}</td>
+        <td class="py-2 px-2.5 text-center">${tp.alokasi_jp} JP</td>
+        <td class="py-2 px-2.5 text-center">
+          <input type="number" min="1" max="200" data-tp-id="${tp.id}" data-kode-tp="${escapeHTML(tp.kode_tp)}" data-smt="${escapeHTML(tp.semester)}" value="${eff.jp}" class="prota-jp-input w-20 px-2 py-1 border-2 border-emerald-300 rounded-lg text-center font-bold outline-none" oninput="recalcProtaEditorTotals()" />
+        </td>
+        <td class="py-2 px-2.5 text-center text-slate-600">${dist.jumlahPertemuan} pert (@ ${st.jpp} JP)</td>
+        <td class="py-2 px-2.5">${statusHtml}</td>
+      </tr>`;
+    })
+    .join("");
+  document.getElementById("prota-jp-total-atp").textContent = totAtp;
+  document.getElementById("prota-jp-total-prosem").textContent = totProsem;
 }
 
-async function prosesGenerateModulAjar() {
-  const mapelId = el("modul-mapel")?.value;
-  const tpId = el("modul-tp")?.value;
-  const jpPerMinggu = Number(el("modul-jp-minggu")?.value) || 0;
-  const alokasiJPTP = Number(el("modul-alokasi-jp")?.value) || 0;
-  const jumlahPertemuan = Number(el("modul-pertemuan")?.value) || 1;
-  const menitPerJP = Number(el("modul-menit-jp")?.value) || 45;
+function recalcProtaEditorTotals() {
+  const inputs = Array.from(document.querySelectorAll(".prota-jp-input"));
+  const sum = inputs.reduce((a, inp) => a + (Number(inp.value) || 0), 0);
+  document.getElementById("prota-jp-total-prosem").textContent = sum;
+}
 
-  if (!mapelId) return showToast("Pilih mata pelajaran terlebih dahulu.", "warning");
-  if (alokasiJPTP <= 0 && jpPerMinggu <= 0) return showToast("Isi JP/minggu atau Total JP TP.", "warning");
+async function saveProsemJpConditioned() {
+  const mid = document.getElementById("prota-mapel-id").value;
+  if (!mid) return;
+  const st = getMapelSettings(mid);
+  const items = Array.from(document.querySelectorAll(".prota-jp-input")).map((inp) => {
+    const jpVal = Number(inp.value) || 1;
+    const dist = hitungDistribusiPertemuan(jpVal, st.jpp, st.mnt, st.pola);
+    return {
+      id: inp.dataset.tpId,
+      kode_tp: inp.dataset.kodeTp,
+      semester: inp.dataset.smt,
+      jp_prosem: jpVal,
+      pertemuan_prosem: dist.jumlahPertemuan,
+      catatan: "Dikondisikan Guru di Prota/Promes",
+    };
+  });
+  await persistProsemSyncMap(mid, items);
+  renderProtaJpEditor();
+  renderAtpView();
+  populateRppTpSelect();
+  renderDashboard();
+  showToast("JP Prosem berhasil disimpan & disinkronkan ke RPP!");
+}
 
-  const mapelObj = cacheMapelModul.find((m) => String(m.id) === String(mapelId));
-  const tpObj = cacheATPModul.find((x) => String(x.id) === String(tpId));
-  const dimensiDPL = Array.from(document.querySelectorAll(".modul-dpl:checked")).map((c) => c.value);
-  const totalJP = alokasiJPTP || jpPerMinggu;
-  const alokasiWaktu = `${jumlahPertemuan} Pertemuan (${totalJP} JP x ${menitPerJP} menit = ${totalJP * menitPerJP} menit)`;
+async function generateProtaPromesAI() {
+  const mid = document.getElementById("prota-mapel-id").value;
+  const m = mapelData.find((x) => x.id === mid);
+  if (!m) return showToast("Pilih mata pelajaran terlebih dahulu.", "error");
+  const st = getMapelSettings(mid);
+  const smtFilter = document.getElementById("prota-semester").value;
+  let list = getAtpByMapel(mid);
+  if (smtFilter === "Ganjil") list = list.filter((t) => !(t.semester || "").toLowerCase().includes("genap"));
+  if (smtFilter === "Genap") list = list.filter((t) => (t.semester || "").toLowerCase().includes("genap"));
+  if (!list.length) return showToast("Belum ada TP di ATP. Susun Submenu 4 terlebih dahulu.", "warning");
 
-  const btn = el("btn-generate-modul");
+  // Baca nilai JP terbaru dari kotak input editor
+  const inputOverride = {};
+  document.querySelectorAll(".prota-jp-input").forEach((inp) => {
+    inputOverride[inp.dataset.tpId] = Number(inp.value) || 0;
+  });
+  const daftarTP = list.map((t) => {
+    const eff = getEffectiveTpJp(t);
+    return {
+      ...t,
+      jp_prosem: inputOverride[t.id] > 0 ? inputOverride[t.id] : eff.jp,
+    };
+  });
+
+  const btn = document.getElementById("btn-generate-prota");
   btn.disabled = true;
-  btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Menyusun Modul Ajar...</span>`;
-  refreshIcons();
+  btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Menyusun Prota & Promes...</span>`;
+  if (window.lucide) window.lucide.createIcons();
 
   try {
-    const res = await fetch("/api/ai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jenis: "RPP",
-        satuanPendidikan: profilSekolah?.nama_sekolah || "",
-        namaSekolah: profilSekolah?.nama_sekolah || "",
-        namaPenyusun: profilSekolah?.nama_guru || currentUser?.user_metadata?.nama_lengkap || "",
-        namaGuru: profilSekolah?.nama_guru || currentUser?.user_metadata?.nama_lengkap || "",
-        nipGuru: profilSekolah?.nip_guru || "",
-        kepalaSekolah: profilSekolah?.kepala_sekolah || "",
-        nipKepsek: profilSekolah?.nip_kepsek || "",
-        wakaKurikulum: profilSekolah?.waka_kurikulum || "",
-        nipWaka: profilSekolah?.nip_waka || "",
-        kotaTanggal: `${profilSekolah?.kota || "............"}, ${new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}`,
-        tahunAjaran: mapelObj?.tahun_ajaran || "2026/2027",
-        semester: tpObj?.semester || "Ganjil",
-        mapel: mapelObj?.nama_mapel || "",
-        fase: mapelObj?.fase || "",
-        kelas: mapelObj?.kelas || "",
-        jpPerMinggu,
-        alokasiJPTP: totalJP,
-        jumlahPertemuan,
-        menitPerJP,
-        alokasiWaktu,
-        kodeTP: tpObj?.kode_tp || "",
-        elemen: tpObj?.elemen || "",
-        cpElemen: tpObj?.capaian_pembelajaran || "",
-        tujuanPembelajaran: tpObj?.tujuan_pembelajaran || "",
-        temaProjek: tpObj?.topik_materi || el("modul-catatan")?.value || "",
-        topik: tpObj?.topik_materi || el("modul-catatan")?.value || "",
-        strategiModel: el("modul-model")?.value || "",
-        metodePembelajaran: el("modul-metode")?.value || "",
-        dimensiDPL,
-        referensiCP: mapelObj?.isi_cp || "",
-        detail: el("modul-catatan")?.value || "",
-      }),
+    const jadwalTeks = jadwalData
+      .filter((j) => j.mapel_id === mid)
+      .map((j) => `${j.hari} jam ${j.jam_ke} (${j.jumlah_jam} JP)`)
+      .join("; ");
+    const kaldikTeks = kaldikData.map((k) => `${k.nama_kaldik}: ${k.catatan_minggu_efektif || ""}`).join("\n");
+    const rpeDoc = perangkatData.find((d) => d.jenis_dokumen === "RPE" && d.mapel_id === mid);
+    const rpeTeks = rpeDoc ? rpeDoc.konten_html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ") : "";
+
+    const res = await callAI({
+      jenis: "PROTA_PROMES",
+      mapel: m.nama_mapel,
+      fase: m.fase,
+      kelas: m.kelas,
+      sekolah: profilData?.nama_sekolah || "",
+      namaGuru: currentUser.user_metadata?.nama || currentUser.email,
+      tahunAjaran: m.tahun_ajaran || "2026/2027",
+      semester: smtFilter,
+      jpPerMinggu: st.jpm,
+      jpPerPertemuan: st.jpp,
+      frekuensiMinggu: formatFrekuensiMinggu(st.jpm, st.jpp, st.pola),
+      polaPertemuan: st.pola,
+      menitPerJp: st.mnt,
+      jadwalTeks,
+      kaldikTeks,
+      rpeTeks,
+      daftarTP,
+      detail: document.getElementById("prota-catatan").value.trim(),
     });
 
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Gagal menyusun Modul Ajar.");
+    // Simpan prosemMap ke DB & cache
+    const mapToSave =
+      res.prosemMap && res.prosemMap.length
+        ? res.prosemMap.map((pm) => {
+            const matchTp = list.find((t) => normalizeKodeTp(t.kode_tp) === normalizeKodeTp(pm.kode_tp));
+            return { ...pm, id: matchTp?.id || null };
+          })
+        : daftarTP.map((t) => ({
+            id: t.id,
+            kode_tp: t.kode_tp,
+            semester: t.semester,
+            jp_prosem: t.jp_prosem,
+            pertemuan_prosem: hitungDistribusiPertemuan(t.jp_prosem, st.jpp, st.mnt, st.pola).jumlahPertemuan,
+          }));
 
-    cacheHasilModulHTML = data.result || "";
-    setHTML("modul-hasil-preview", cacheHasilModulHTML);
-    el("btn-simpan-modul")?.classList.remove("hidden");
-    el("btn-word-modul")?.classList.remove("hidden");
-    renderChecklistKesiapanLK();
-    showToast("Modul Ajar / RPP berhasil disusun!");
+    const finalHtmlStored = embedProsemJson(res.result, mapToSave);
+    document.getElementById("prota-output-container").innerHTML = stripEmbeddedProsemJson(res.result);
+    document.getElementById("btn-word-prota").disabled = false;
+    await savePerangkatDoc(mid, "PROTA_PROMES", `Prota & Promes — ${m.nama_mapel} (${smtFilter})`, finalHtmlStored);
+    await persistProsemSyncMap(mid, mapToSave);
+    renderProtaJpEditor();
+    renderProtaHistory();
+    populateRppTpSelect();
+    renderDashboard();
+    showToast(`Prota & Promes jadi & JP otomatis tersinkron ke RPP!`);
   } catch (err) {
     showToast(err.message, "error");
   } finally {
     btn.disabled = false;
-    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i><span>Generate Modul Ajar / RPP</span>`;
-    refreshIcons();
+    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i> Proses Prota & Promes`;
+    if (window.lucide) window.lucide.createIcons();
   }
 }
 
-async function simpanModulAjarKeDB() {
-  if (!cacheHasilModulHTML) return showToast("Belum ada Modul Ajar yang dihasilkan.", "warning");
-  const mapelId = el("modul-mapel")?.value;
-  const tpId = el("modul-tp")?.value;
-  const tpObj = cacheATPModul.find((x) => String(x.id) === String(tpId));
-
-  try {
-    const { error } = await supabaseClient.from("dokumen_perangkat").insert([{
-      user_id: currentUser.id,
-      mapel_id: mapelId,
-      jenis_dokumen: "RPP",
-      judul_dokumen: `Modul Ajar ${tpObj?.kode_tp || ""} - ${tpObj?.topik_materi || getNamaMapelById(mapelId)}`.trim(),
-      konten_html: cacheHasilModulHTML,
-    }]);
-    if (error) throw error;
-    await refreshPlanningProgress();
-    showToast("Modul Ajar berhasil disimpan ke arsip!");
-  } catch (err) {
-    showToast("Gagal menyimpan ke database: " + err.message, "error");
-  }
+function renderProtaHistory() {
+  renderHistoryList("prota-history-list", "PROTA_PROMES", "prota-output-container", "btn-word-prota");
 }
 
-function downloadWordModulAjar() {
-  if (!cacheHasilModulHTML) return showToast("Belum ada Modul Ajar untuk diunduh.", "warning");
-  downloadWordFromElement("modul-hasil-preview", "Modul_Ajar_PM.doc", false);
-}
+// =====================================================================
+// MODAL SINKRONISASI JP PROSEM -> RPP
+// =====================================================================
+function openProsemSyncModal(sourceView = "rpp") {
+  const mid =
+    sourceView === "prota"
+      ? document.getElementById("prota-mapel-id").value
+      : document.getElementById("rpp-mapel-id").value;
+  if (!mid) return showToast("Pilih mata pelajaran terlebih dahulu.", "warning");
+  activeSyncModalMapelId = mid;
+  const list = getAtpByMapel(mid);
+  const st = getMapelSettings(mid);
+  const latestProta = perangkatData.find((d) => d.jenis_dokumen === "PROTA_PROMES" && d.mapel_id === mid);
+  document.getElementById("prosem-sync-source-info").textContent = latestProta
+    ? `Dokumen Prosem ditemukan: "${latestProta.judul_dokumen}". Klik Auto-Baca atau edit manual:`
+    : `Belum ada arsip Prosem untuk mapel ini. Bapak tetap bisa menyesuaikan JP tiap TP secara manual:`;
 
-// =============================================================================
-// [LOGIC PAGE 7 & 8] LKPD & ASESMEN (EXAMVIEW)
-// =============================================================================
-function populateTahap7Dropdowns() {
-  const list = Array.isArray(mapelList) ? mapelList : [];
-  ["lkpd-mapel-id", "asesmen-mapel-id"].forEach((id) => {
-    const sel = el(id);
-    if (!sel) return;
-    const prevVal = sel.value;
-    const options = list
-      .map((m) => {
-        const label = [m.nama_mapel || "-", m.kelas ? `Kelas ${m.kelas}` : "", m.fase ? `Fase ${m.fase}` : ""]
-          .filter(Boolean)
-          .join(" • ");
-        return `<option value="${escapeHTML(String(m.id))}">${escapeHTML(label)}</option>`;
+  const tbody = document.getElementById("prosem-sync-tbody");
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-400">Belum ada TP di Submenu 4 (ATP).</td></tr>`;
+  } else {
+    tbody.innerHTML = list
+      .map((tp) => {
+        const eff = getEffectiveTpJp(tp);
+        const dist = hitungDistribusiPertemuan(eff.jp, st.jpp, st.mnt, st.pola);
+        const diff = eff.jp - Number(tp.alokasi_jp || 0);
+        return `<tr>
+          <td class="py-2 px-2.5 font-bold text-emerald-700">${escapeHTML(tp.kode_tp || "TP")}</td>
+          <td class="py-2 px-2.5">${escapeHTML(tp.semester)}</td>
+          <td class="py-2 px-2.5 max-w-xs truncate">${escapeHTML(tp.topik_materi)}</td>
+          <td class="py-2 px-2.5 text-center">${tp.alokasi_jp} JP</td>
+          <td class="py-2 px-2.5 text-center">
+            <input type="number" min="1" max="200" class="modal-sync-input w-20 px-2 py-1 border-2 border-emerald-300 rounded-lg text-center font-bold" data-tp-id="${tp.id}" data-kode-tp="${escapeHTML(tp.kode_tp)}" data-smt="${escapeHTML(tp.semester)}" data-atp-jp="${tp.alokasi_jp}" value="${eff.jp}" oninput="updateSyncModalRowInfo(this)" />
+          </td>
+          <td class="py-2 px-2.5 text-center modal-sync-pert">${dist.jumlahPertemuan} pert (@ ${st.jpp} JP)</td>
+          <td class="py-2 px-2.5 text-center font-bold modal-sync-diff ${diff !== 0 ? "text-amber-700" : "text-slate-400"}">${diff > 0 ? "+" : ""}${diff} JP</td>
+        </tr>`;
       })
       .join("");
-    sel.innerHTML = `<option value="">-- Pilih Mata Pelajaran --</option>${options}`;
-    if (prevVal && list.some((m) => String(m.id) === String(prevVal))) sel.value = prevVal;
-  });
-}
-
-function getFilteredTPBySemester(list, semesterVal) {
-  if (!semesterVal || semesterVal === "Semua") return list;
-  const target = semesterVal.toLowerCase();
-  return list.filter((t) => String(t.semester || "Ganjil").toLowerCase() === target);
-}
-
-function buildTPOptionsHTML(filteredTPs, semesterVal) {
-  const totalJP = filteredTPs.reduce((s, x) => s + (Number(x.alokasi_jp) || 0), 0);
-  const semLabel = semesterVal === "Semua" ? "Ganjil & Genap" : `Semester ${semesterVal}`;
-  const allOption = filteredTPs.length
-    ? `<option value="ALL_TP">⭐ All TP — Semua TP ${escapeHTML(semLabel)} (${filteredTPs.length} TP • ${totalJP} JP)</option>`
-    : `<option value="ALL_TP">⭐ All TP — Otomatis dari CP (${escapeHTML(semLabel)})</option>`;
-  const items = filteredTPs
-    .map((t) => {
-      const judul = String(t.topik_materi || t.tujuan_pembelajaran || "-").slice(0, 75);
-      return `<option value="${escapeHTML(String(t.id))}">[${escapeHTML(t.kode_tp || "TP")}] ${escapeHTML(judul)} (${t.alokasi_jp || 0} JP)</option>`;
-    })
-    .join("");
-  return allOption + items;
-}
-
-function renderTPPreviewHTML(filteredTPs, selectedVal, semesterVal, extraInfo = "") {
-  const semLabel = semesterVal === "Semua" ? "Ganjil & Genap" : `Semester ${semesterVal}`;
-  if (!filteredTPs.length) {
-    return `<span class="text-amber-700 font-semibold">⚠ Belum ada TP di Submenu 4 untuk ${escapeHTML(semLabel)}.</span> Sistem akan menurunkan materi langsung dari dokumen CP Submenu 1.${extraInfo}`;
   }
-  const chosen =
-    selectedVal === "ALL_TP" ? filteredTPs : filteredTPs.filter((t) => String(t.id) === String(selectedVal));
-  if (!chosen.length) return `Pilih TP pada dropdown di atas.${extraInfo}`;
-  const badges = chosen
-    .map(
-      (t) =>
-        `<span class="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold mr-1 mb-1">[${escapeHTML(t.kode_tp || "TP")}] ${escapeHTML(t.topik_materi || "-")}</span>`
-    )
-    .join("");
-  return `<p class="font-semibold text-slate-700 mb-1">Cakupan aktif (${chosen.length} TP • ${escapeHTML(semLabel)}):</p><div>${badges}</div>${extraInfo}`;
+  document.getElementById("modal-prosem-sync").classList.remove("hidden");
+  if (window.lucide) window.lucide.createIcons();
 }
 
-// --- SUBMENU 7: LKPD ---
-async function onSelectLKPDMapel() {
-  const mapelId = el("lkpd-mapel-id")?.value;
-  if (!mapelId) {
-    lkpdAtpList = [];
-    setText("lkpd-tp-preview", "Pilih mata pelajaran dan semester untuk melihat daftar TP.");
-    return;
-  }
-  const { data } = await supabaseClient
-    .from("atp_tp")
-    .select("*")
-    .eq("mapel_id", mapelId)
-    .order("urutan", { ascending: true });
-  lkpdAtpList = data || [];
-  onChangeLKPDSemester();
+function updateSyncModalRowInfo(inp) {
+  const tr = inp.closest("tr");
+  const st = getMapelSettings(activeSyncModalMapelId);
+  const val = Number(inp.value) || 0;
+  const atpJp = Number(inp.dataset.atpJp) || 0;
+  const diff = val - atpJp;
+  const dist = hitungDistribusiPertemuan(Math.max(1, val), st.jpp, st.mnt, st.pola);
+  tr.querySelector(".modal-sync-pert").textContent = `${dist.jumlahPertemuan} pert (@ ${st.jpp} JP)`;
+  const dEl = tr.querySelector(".modal-sync-diff");
+  dEl.textContent = `${diff > 0 ? "+" : ""}${diff} JP`;
+  dEl.className = `py-2 px-2.5 text-center font-bold modal-sync-diff ${diff !== 0 ? "text-amber-700" : "text-slate-400"}`;
+}
 
-  const savedDoc = dokumenList.find((d) => String(d.mapel_id) === String(mapelId) && d.jenis_dokumen === "LKPD");
-  if (savedDoc) {
-    setHTML("lkpd-output", savedDoc.konten_html);
-    el("btn-word-lkpd").disabled = false;
-    el("btn-copy-lkpd").disabled = false;
+function parseFromSavedProsemHtml() {
+  if (!activeSyncModalMapelId) return;
+  const latestProta = perangkatData.find((d) => d.jenis_dokumen === "PROTA_PROMES" && d.mapel_id === activeSyncModalMapelId);
+  if (!latestProta) return showToast("Belum ada arsip Prosem tersimpan untuk mapel ini.", "warning");
+  const embedded = extractEmbeddedProsemJson(latestProta.konten_html);
+  const parsedMap = {};
+  if (embedded && embedded.length) {
+    embedded.forEach((it) => { parsedMap[normalizeKodeTp(it.kode_tp)] = Number(it.jp_prosem); });
   } else {
-    setHTML(
-      "lkpd-output",
-      `<p class="text-slate-400 text-center py-12 text-xs">Belum ada LKPD tersimpan untuk mapel ini. Klik <strong>Proses LKPD Sekarang</strong>.</p>`
-    );
-    el("btn-word-lkpd").disabled = true;
-    el("btn-copy-lkpd").disabled = true;
+    const htmlParsed = parseProsemJPFromHtml(latestProta.konten_html);
+    Object.entries(htmlParsed).forEach(([k, v]) => { parsedMap[k] = Number(v.jp_prosem); });
   }
-}
-
-function onChangeLKPDSemester() {
-  const sem = el("lkpd-semester")?.value || "Ganjil";
-  const filtered = getFilteredTPBySemester(lkpdAtpList, sem);
-  setHTML("lkpd-tp-select", buildTPOptionsHTML(filtered, sem));
-  onChangeLKPDTP();
-}
-
-function onChangeLKPDTP() {
-  const mapelId = el("lkpd-mapel-id")?.value;
-  const sem = el("lkpd-semester")?.value || "Ganjil";
-  const tpVal = el("lkpd-tp-select")?.value || "ALL_TP";
-  const filtered = getFilteredTPBySemester(lkpdAtpList, sem);
-  const hasRPP = dokumenList.some((d) => String(d.mapel_id) === String(mapelId) && d.jenis_dokumen === "RPP");
-  const infoRPP = hasRPP
-    ? `<p class="text-[11px] text-emerald-700 mt-1">✓ RPP/PPM tersimpan ditemukan — otomatis dijadikan acuan keselarasan.</p>`
-    : "";
-  setHTML("lkpd-tp-preview", renderTPPreviewHTML(filtered, tpVal, sem, infoRPP));
-
-  const chosen = tpVal === "ALL_TP" ? filtered : filtered.filter((t) => String(t.id) === String(tpVal));
-  const totalJP = chosen.reduce((s, x) => s + (Number(x.alokasi_jp) || 0), 0);
-  const alokasiInput = el("lkpd-alokasi");
-  if (alokasiInput && totalJP > 0 && !alokasiInput.value.trim()) {
-    alokasiInput.placeholder = `Otomatis: ${totalJP} JP (atau ketik manual)`;
-  }
-}
-
-el("lkpd-form")?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const mapelId = el("lkpd-mapel-id").value;
-  const mapelObj = mapelList.find((m) => String(m.id) === String(mapelId));
-  if (!mapelObj) return showToast("Pilih mata pelajaran terlebih dahulu.", "error");
-
-  const semester = el("lkpd-semester").value;
-  const tpVal = el("lkpd-tp-select").value;
-  const filtered = getFilteredTPBySemester(lkpdAtpList, semester);
-  const chosenTPs = tpVal === "ALL_TP" ? filtered : filtered.filter((t) => String(t.id) === String(tpVal));
-  const rppDoc = dokumenList.find((d) => String(d.mapel_id) === String(mapelId) && d.jenis_dokumen === "RPP");
-  const rppPlain = rppDoc
-    ? (rppDoc.konten_html || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 3500)
-    : "";
-  const totalJP = chosenTPs.reduce((s, x) => s + (Number(x.alokasi_jp) || 0), 0);
-  const alokasiWaktu = el("lkpd-alokasi").value.trim() || (totalJP > 0 ? `${totalJP} JP` : "");
-
-  const btn = el("btn-generate-lkpd");
-  btn.disabled = true;
-  btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Menyusun LKPD...</span>`;
-  refreshIcons();
-
-  try {
-    const res = await fetch("/api/ai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jenis: "LKPD",
-        mapel: mapelObj.nama_mapel,
-        kelas: mapelObj.kelas,
-        fase: mapelObj.fase,
-        jpPerMinggu: ambilJPPerMingguGuru(mapelId),
-        semester,
-        tahunAjaran: mapelObj.tahun_ajaran,
-        cakupanTP: tpVal === "ALL_TP" ? "ALL_TP" : "SINGLE_TP",
-        daftarTP: chosenTPs.map((t) => ({
-          kode_tp: t.kode_tp,
-          semester: t.semester,
-          elemen: t.elemen,
-          tujuan_pembelajaran: t.tujuan_pembelajaran,
-          topik_materi: t.topik_materi,
-          alokasi_jp: t.alokasi_jp,
-        })),
-        alokasiWaktu,
-        referensiRPP: rppPlain,
-        referensiCP: mapelObj.isi_cp,
-        detail: el("lkpd-catatan").value.trim(),
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Gagal menyusun LKPD.");
-
-    setHTML("lkpd-output", data.result);
-    el("btn-word-lkpd").disabled = false;
-    el("btn-copy-lkpd").disabled = false;
-
-    const labelCakupan = tpVal === "ALL_TP" ? `All TP (${semester})` : chosenTPs[0]?.kode_tp || "TP";
-    await supabaseClient.from("dokumen_perangkat").insert([{
-      user_id: currentUser.id,
-      mapel_id: mapelId,
-      jenis_dokumen: "LKPD",
-      judul_dokumen: `LKPD ${mapelObj.nama_mapel} - ${labelCakupan}`,
-      konten_html: data.result,
-    }]);
-    await refreshPlanningProgress();
-    showToast("LKPD berhasil dibuat & disimpan!");
-  } catch (err) {
-    showToast(err.message, "error");
-  } finally {
-    btn.disabled = false;
-    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i><span>Proses LKPD Sekarang</span>`;
-    refreshIcons();
-  }
-});
-
-async function copyLKPDText() {
-  const txt = el("lkpd-output")?.innerText?.trim();
-  if (!txt) return showToast("Belum ada isi LKPD untuk disalin.", "error");
-  try {
-    await navigator.clipboard.writeText(txt);
-    showToast("Isi LKPD disalin ke clipboard!");
-  } catch {
-    showToast("Gagal menyalin otomatis. Silakan blok teks & tekan Ctrl+C.", "error");
-  }
-}
-
-// --- SUBMENU 8: ASESMEN & EXAMVIEW ---
-function hydrateAsesmenBundleFromHtml(fullHtml) {
-  const tmp = document.createElement("div");
-  tmp.innerHTML = fullHtml || "";
-  const kisiEl = tmp.querySelector(".asesmen-part-kisi");
-  const kartuEl = tmp.querySelector(".asesmen-part-kartu");
-  const naskahEl = tmp.querySelector(".asesmen-part-naskah");
-  const rawEl = tmp.querySelector(".examview-hidden-raw");
-
-  currentAsesmenBundle = {
-    fullHtml: fullHtml || "",
-    kisiHtml: kisiEl ? kisiEl.outerHTML : fullHtml || "",
-    kartuHtml: kartuEl ? kartuEl.outerHTML : "",
-    naskahHtml: naskahEl ? naskahEl.outerHTML : "",
-    examviewTxt: rawEl
-      ? rawEl.textContent.replace(/\r?\n/g, "\r\n").trim()
-      : naskahEl
-      ? naskahEl.innerText.trim()
-      : "",
-  };
-}
-
-function setAsesmenButtonsEnabled(enabled) {
-  ["btn-word-asesmen", "btn-txt-examview", "btn-copy-examview"].forEach((id) => {
-    const node = el(id);
-    if (node) node.disabled = !enabled;
+  let matched = 0;
+  document.querySelectorAll(".modal-sync-input").forEach((inp) => {
+    const kode = normalizeKodeTp(inp.dataset.kodeTp);
+    if (parsedMap[kode] > 0) {
+      inp.value = parsedMap[kode];
+      updateSyncModalRowInfo(inp);
+      matched++;
+    }
   });
+  showToast(matched ? `Berhasil membaca ${matched} TP dari Prosem tersimpan! Klik Simpan.` : "Tidak ditemukan kecocokan kode TP di HTML Prosem. Silakan isi manual.", matched ? "success" : "warning");
 }
 
-function switchAsesmenTab(tab) {
-  asesmenActiveTab = tab;
-  ["all", "kisi", "kartu", "naskah"].forEach((t) => {
-    const btn = el(`asesmen-tab-${t}`);
-    if (!btn) return;
-    btn.className =
-      t === tab
-        ? "px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white"
-        : "px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200";
-  });
-
-  if (!currentAsesmenBundle.fullHtml) return;
-  if (tab === "kisi") {
-    setHTML("asesmen-output", currentAsesmenBundle.kisiHtml);
-  } else if (tab === "kartu") {
-    setHTML("asesmen-output", currentAsesmenBundle.kartuHtml || "<p class='text-slate-400 text-xs p-4'>Kartu soal belum tersedia.</p>");
-  } else if (tab === "naskah") {
-    setHTML("asesmen-output", currentAsesmenBundle.naskahHtml || "<p class='text-slate-400 text-xs p-4'>Naskah soal belum tersedia.</p>");
-  } else {
-    const tmp = document.createElement("div");
-    tmp.innerHTML = currentAsesmenBundle.fullHtml;
-    tmp.querySelectorAll(".examview-hidden-raw").forEach((n) => n.remove());
-    setHTML("asesmen-output", tmp.innerHTML);
-  }
-}
-
-async function onSelectAsesmenMapel() {
-  const mapelId = el("asesmen-mapel-id")?.value;
-  if (!mapelId) {
-    asesmenAtpList = [];
-    setText("asesmen-tp-preview", "Pilih mata pelajaran dan semester untuk melihat daftar TP.");
-    return;
-  }
-  const { data } = await supabaseClient
-    .from("atp_tp")
-    .select("*")
-    .eq("mapel_id", mapelId)
-    .order("urutan", { ascending: true });
-  asesmenAtpList = data || [];
-  onChangeAsesmenSemester();
-
-  const savedDoc = dokumenList.find((d) => String(d.mapel_id) === String(mapelId) && d.jenis_dokumen === "ASESMEN");
-  if (savedDoc) {
-    hydrateAsesmenBundleFromHtml(savedDoc.konten_html);
-    switchAsesmenTab(asesmenActiveTab);
-    setAsesmenButtonsEnabled(true);
-  } else {
-    currentAsesmenBundle = { fullHtml: "", kisiHtml: "", kartuHtml: "", naskahHtml: "", examviewTxt: "" };
-    setHTML(
-      "asesmen-output",
-      `<p class="text-slate-400 text-center py-12 text-xs">Belum ada asesmen tersimpan untuk mapel ini. Klik <strong>Generate Kisi-Kisi, Kartu &amp; Naskah Soal</strong>.</p>`
-    );
-    setAsesmenButtonsEnabled(false);
-  }
-}
-
-function onChangeAsesmenSemester() {
-  const sem = el("asesmen-semester")?.value || "Ganjil";
-  const filtered = getFilteredTPBySemester(asesmenAtpList, sem);
-  setHTML("asesmen-tp-select", buildTPOptionsHTML(filtered, sem));
-  onChangeAsesmenTP();
-}
-
-function onChangeAsesmenTP() {
-  const sem = el("asesmen-semester")?.value || "Ganjil";
-  const tpVal = el("asesmen-tp-select")?.value || "ALL_TP";
-  const filtered = getFilteredTPBySemester(asesmenAtpList, sem);
-  setHTML("asesmen-tp-preview", renderTPPreviewHTML(filtered, tpVal, sem));
-}
-
-el("asesmen-form")?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const mapelId = el("asesmen-mapel-id").value;
-  const mapelObj = mapelList.find((m) => String(m.id) === String(mapelId));
-  if (!mapelObj) return showToast("Pilih mata pelajaran terlebih dahulu.", "error");
-
-  const semester = el("asesmen-semester").value;
-  const tpVal = el("asesmen-tp-select").value;
-  const filtered = getFilteredTPBySemester(asesmenAtpList, semester);
-  const chosenTPs = tpVal === "ALL_TP" ? filtered : filtered.filter((t) => String(t.id) === String(tpVal));
-  const jenisAsesmen = el("asesmen-jenis").value;
-  const pgRaw = el("asesmen-jumlah-pg").value;
-  const uraianRaw = el("asesmen-jumlah-uraian").value;
-  const jumlahPG = pgRaw === "" ? 0 : Math.max(0, Number(pgRaw) || 0);
-  const jumlahUraian = uraianRaw === "" ? 0 : Math.max(0, Number(uraianRaw) || 0);
-  const detail = el("asesmen-catatan").value.trim();
-
-  if (jumlahPG === 0 && jumlahUraian === 0 && !detail) {
-    return showToast("Isi jumlah soal PG/Uraian atau tuliskan jenis soal pada Catatan.", "error");
-  }
-
-  const btn = el("btn-generate-asesmen");
-  btn.disabled = true;
-  btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Menyusun Paket Asesmen...</span>`;
-  refreshIcons();
-
-  try {
-    const res = await fetch("/api/ai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jenis: "ASESMEN",
-        mapel: mapelObj.nama_mapel,
-        kelas: mapelObj.kelas,
-        fase: mapelObj.fase,
-        semester,
-        tahunAjaran: mapelObj.tahun_ajaran,
-        jenisAsesmen,
-        jumlahPG,
-        jumlahUraian,
-        tingkatKesulitan: el("asesmen-kesulitan").value,
-        cakupanTP: tpVal === "ALL_TP" ? "ALL_TP" : "SINGLE_TP",
-        daftarTP: chosenTPs.map((t) => ({
-          kode_tp: t.kode_tp,
-          semester: t.semester,
-          elemen: t.elemen,
-          tujuan_pembelajaran: t.tujuan_pembelajaran,
-          topik_materi: t.topik_materi,
-          alokasi_jp: t.alokasi_jp,
-        })),
-        referensiCP: mapelObj.isi_cp,
-        detail,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Gagal menyusun asesmen.");
-
-    currentAsesmenBundle = {
-      fullHtml: data.result || "",
-      kisiHtml: data.kisi_html || "",
-      kartuHtml: data.kartu_html || "",
-      naskahHtml: data.naskah_html || "",
-      examviewTxt: data.examview_txt || "",
+async function saveProsemSyncModal() {
+  if (!activeSyncModalMapelId) return;
+  const st = getMapelSettings(activeSyncModalMapelId);
+  const items = Array.from(document.querySelectorAll(".modal-sync-input")).map((inp) => {
+    const jpVal = Number(inp.value) || 1;
+    const dist = hitungDistribusiPertemuan(jpVal, st.jpp, st.mnt, st.pola);
+    return {
+      id: inp.dataset.tpId,
+      kode_tp: inp.dataset.kodeTp,
+      semester: inp.dataset.smt,
+      jp_prosem: jpVal,
+      pertemuan_prosem: dist.jumlahPertemuan,
+      catatan: "Disinkronkan via Modal Prosem-RPP",
     };
-    if (!currentAsesmenBundle.kisiHtml) hydrateAsesmenBundleFromHtml(currentAsesmenBundle.fullHtml);
+  });
+  await persistProsemSyncMap(activeSyncModalMapelId, items);
+  closeProsemSyncModal();
+  populateRppTpSelect();
+  onRppTpChange();
+  renderProtaJpEditor();
+  renderAtpView();
+  renderDashboard();
+  showToast("JP Prosem berhasil diterapkan ke RPP!");
+}
 
-    switchAsesmenTab("all");
-    setAsesmenButtonsEnabled(true);
+function closeProsemSyncModal() {
+  document.getElementById("modal-prosem-sync").classList.add("hidden");
+}
 
-    const labelCakupan = tpVal === "ALL_TP" ? `All TP (${semester})` : chosenTPs[0]?.kode_tp || "TP";
-    await supabaseClient.from("dokumen_perangkat").insert([{
-      user_id: currentUser.id,
-      mapel_id: mapelId,
-      jenis_dokumen: "ASESMEN",
-      judul_dokumen: `Asesmen ${jenisAsesmen} ${mapelObj.nama_mapel} - ${labelCakupan}`,
-      konten_html: data.result,
-    }]);
-    await refreshPlanningProgress();
-    showToast(`Paket asesmen berhasil disusun (${data.total_soal || "siap pakai"})!`);
+// =====================================================================
+// SUBMENU 6: MODUL AJAR / RPP (FIXED JP PROSEM + JP TIAP PERTEMUAN!)
+// =====================================================================
+function onRppMapelChange() {
+  const mid = document.getElementById("rpp-mapel-id").value;
+  if (mid) {
+    const st = getMapelSettings(mid);
+    document.getElementById("rpp-jp-minggu").value = st.jpm;
+    document.getElementById("rpp-jp-pertemuan").value = st.jpp;
+    document.getElementById("rpp-menit-jp").value = st.mnt;
+    document.getElementById("rpp-pola-pertemuan").value = st.pola;
+  }
+  populateRppTpSelect();
+  onRppTpChange();
+}
+
+function populateRppTpSelect() {
+  const mid = document.getElementById("rpp-mapel-id").value;
+  const sel = document.getElementById("rpp-tp-id");
+  if (!sel) return;
+  const prev = sel.value;
+  const list = getAtpByMapel(mid);
+  if (!list.length) {
+    sel.innerHTML = `<option value="">-- Belum ada TP (susun Submenu 4 ATP dulu) --</option>`;
+    return;
+  }
+  sel.innerHTML = list
+    .map((tp) => {
+      const eff = getEffectiveTpJp(tp);
+      const jpLabel = eff.isSynced && eff.jp !== eff.atpJp
+        ? `Prosem: ${eff.jp} JP | ATP: ${eff.atpJp} JP`
+        : eff.isSynced
+        ? `Prosem: ${eff.jp} JP`
+        : `${eff.jp} JP`;
+      return `<option value="${tp.id}">[${escapeHTML(tp.kode_tp || "TP")}] (${escapeHTML(tp.semester)}, ${jpLabel}) — ${escapeHTML(tp.topik_materi)}</option>`;
+    })
+    .join("");
+  if (prev && list.some((t) => t.id === prev)) sel.value = prev;
+}
+
+function onRppTpChange() {
+  const mid = document.getElementById("rpp-mapel-id").value;
+  const tpId = document.getElementById("rpp-tp-id").value;
+  const tp = atpData.find((t) => t.id === tpId);
+  const badge = document.getElementById("rpp-sync-badge");
+  const note = document.getElementById("rpp-jp-atp-note");
+
+  if (!tp) {
+    badge.classList.add("hidden");
+    return;
+  }
+
+  const st = getMapelSettings(mid);
+  const eff = getEffectiveTpJp(tp);
+
+  // Set otomatis waktu dari Mapel + Prosem!
+  document.getElementById("rpp-jp-minggu").value = st.jpm;
+  document.getElementById("rpp-jp-pertemuan").value = st.jpp;
+  document.getElementById("rpp-menit-jp").value = st.mnt;
+  document.getElementById("rpp-pola-pertemuan").value = st.pola;
+  document.getElementById("rpp-total-jp").value = eff.jp;
+  document.getElementById("rpp-strategi").value = tp.strategi_model || "Discovery Learning";
+  document.getElementById("rpp-metode").value = tp.metode_pembelajaran || "Diskusi kelompok dan observasi";
+
+  // Hitung otomatis jumlah pertemuan berdasarkan JP tiap pertemuan (bukan JP per minggu!)
+  const dist = hitungDistribusiPertemuan(eff.jp, st.jpp, st.mnt, st.pola);
+  document.getElementById("rpp-pertemuan").value = dist.jumlahPertemuan;
+
+  if (eff.isSynced) {
+    badge.className = "text-xs px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-900 flex flex-wrap items-center justify-between gap-2";
+    badge.innerHTML = `<span>✅ <strong>Tersinkron dari ${escapeHTML(eff.source)}:</strong> Total JP dikondisikan menjadi <strong>${eff.jp} JP</strong>${eff.jp !== eff.atpJp ? ` (sebelumnya ATP: ${eff.atpJp} JP)` : ""}.</span>
+      <button type="button" onclick="openProsemSyncModal('rpp')" class="underline font-bold text-emerald-800">Ubah Penyesuaian</button>`;
+    note.textContent = eff.jp !== eff.atpJp ? `Prosem: ${eff.jp} (ATP: ${eff.atpJp})` : `Sesuai Prosem (${eff.jp} JP)`;
+  } else {
+    badge.className = "text-xs px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 flex flex-wrap items-center justify-between gap-2";
+    badge.innerHTML = `<span>ℹ️ Menggunakan alokasi ATP awal (<strong>${eff.atpJp} JP</strong>). Klik tombol di kanan jika jam di Prosem sudah dikondisikan berbeda.</span>
+      <button type="button" onclick="openProsemSyncModal('rpp')" class="underline font-bold text-amber-900">Sesuaikan dengan Prosem</button>`;
+    note.textContent = `Dari ATP (${eff.atpJp} JP)`;
+  }
+  badge.classList.remove("hidden");
+
+  recalcRppWaktu("tp");
+}
+
+function recalcRppWaktu(trigger = "jpp") {
+  const jpm = Math.max(1, Number(document.getElementById("rpp-jp-minggu").value) || 2);
+  const jpp = Math.max(1, Number(document.getElementById("rpp-jp-pertemuan").value) || 2);
+  const totalJp = Math.max(1, Number(document.getElementById("rpp-total-jp").value) || 6);
+  const mnt = Math.max(25, Number(document.getElementById("rpp-menit-jp").value) || 45);
+  const pola = document.getElementById("rpp-pola-pertemuan").value.trim();
+
+  // Jika user ubah jpp, totalJp, atau pola -> update otomatis jumlah pertemuan!
+  let manualPert = null;
+  if (trigger === "pert") {
+    manualPert = Math.max(1, Number(document.getElementById("rpp-pertemuan").value) || 1);
+  }
+  const dist = hitungDistribusiPertemuan(totalJp, jpp, mnt, pola, manualPert);
+  if (trigger !== "pert") {
+    document.getElementById("rpp-pertemuan").value = dist.jumlahPertemuan;
+  }
+
+  const frek = formatFrekuensiMinggu(jpm, jpp, pola);
+  document.getElementById("rpp-frek-label").textContent = frek;
+
+  const estMinggu = (totalJp / jpm).toFixed(1).replace(/\.0$/, "");
+  const badgeRincian = document.getElementById("rpp-rincian-pertemuan-badge");
+  badgeRincian.textContent = `Rincian: ${dist.ringkasan}`;
+
+  document.getElementById("rpp-waktu-summary").innerHTML =
+    `Perhitungan waktu otomatis: <strong>${totalJp} JP × ${mnt} menit = ${dist.totalMenit.toLocaleString("id-ID")} menit</strong> &nbsp;|&nbsp; ${jpm} JP/minggu ÷ ${jpp} JP/pertemuan = <strong>${frek}</strong> &nbsp;|&nbsp; <strong>${dist.jumlahPertemuan} pertemuan (±${estMinggu} minggu)</strong> → ${dist.ringkasan}.`;
+
+  const warn = document.getElementById("rpp-waktu-warning");
+  if (dist.maxMenit > 180) {
+    warn.innerHTML = `⚠️ <strong>Perhatian:</strong> Durasi per pertemuan terdeteksi hingga <strong>${dist.maxMenit} menit (${dist.maxJp} JP)</strong>. Jika mapel ini sebenarnya hanya 2–3 JP sekali tatap muka, silakan koreksi kolom <strong>JP tiap Pertemuan</strong>.`;
+    warn.classList.remove("hidden");
+  } else {
+    warn.classList.add("hidden");
+  }
+}
+
+document.getElementById("rpp-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const mid = document.getElementById("rpp-mapel-id").value;
+  const tpId = document.getElementById("rpp-tp-id").value;
+  const m = mapelData.find((x) => x.id === mid);
+  const tp = atpData.find((t) => t.id === tpId);
+  if (!m || !tp) return showToast("Pilih Mata Pelajaran dan TP terlebih dahulu.", "error");
+
+  const jpm = Math.max(1, Number(document.getElementById("rpp-jp-minggu").value) || 2);
+  const jpp = Math.max(1, Number(document.getElementById("rpp-jp-pertemuan").value) || 2);
+  const totalJp = Math.max(1, Number(document.getElementById("rpp-total-jp").value) || 6);
+  const mnt = Math.max(25, Number(document.getElementById("rpp-menit-jp").value) || 45);
+  const pola = document.getElementById("rpp-pola-pertemuan").value.trim();
+  const pert = Math.max(1, Number(document.getElementById("rpp-pertemuan").value) || 1);
+
+  const dist = hitungDistribusiPertemuan(totalJp, jpp, mnt, pola, pert);
+  const eff = getEffectiveTpJp(tp);
+
+  const btn = document.getElementById("btn-generate-rpp");
+  btn.disabled = true;
+  btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Menyusun Modul Ajar / RPP (${dist.jumlahPertemuan} Pertemuan)...</span>`;
+  if (window.lucide) window.lucide.createIcons();
+
+  try {
+    const res = await callAI({
+      jenis: "RPP",
+      mapel: m.nama_mapel,
+      fase: m.fase,
+      kelas: m.kelas,
+      sekolah: profilData?.nama_sekolah || "",
+      namaGuru: currentUser.user_metadata?.nama || currentUser.email,
+      tahunAjaran: m.tahun_ajaran || "2026/2027",
+      semester: tp.semester || "Ganjil",
+      kodeTp: tp.kode_tp || "TP",
+      elemen: tp.elemen || "-",
+      topik: tp.topik_materi,
+      tujuanPembelajaran: tp.tujuan_pembelajaran,
+      levelSolo: tp.level_solo || "Relational",
+      strategiModel: document.getElementById("rpp-strategi").value.trim(),
+      metodePembelajaran: document.getElementById("rpp-metode").value.trim(),
+      jpPerMinggu: jpm,
+      jpPerPertemuan: jpp,
+      frekuensiMinggu: formatFrekuensiMinggu(jpm, jpp, pola),
+      polaPertemuan: pola || `Merata ${jpp} JP/pertemuan`,
+      menitPerJp: mnt,
+      totalJpTp: totalJp,
+      jpAtpAsli: eff.atpJp,
+      sumberJp: eff.isSynced ? `Prosem (${totalJp} JP)` : `ATP / Input Guru (${totalJp} JP)`,
+      jumlahPertemuan: dist.jumlahPertemuan,
+      rincianPertemuanTeks: dist.rincianBaris,
+      referensiCP: m.isi_cp,
+      detail: document.getElementById("rpp-catatan").value.trim(),
+    });
+
+    document.getElementById("rpp-output-container").innerHTML = res.result;
+    document.getElementById("btn-word-rpp").disabled = false;
+    document.getElementById("btn-copy-rpp").disabled = false;
+    document.getElementById("btn-to-lkpd").disabled = false;
+
+    const judul = `RPP [${tp.kode_tp || "TP"}] ${tp.topik_materi} (${totalJp} JP / ${dist.jumlahPertemuan} pert)`;
+    await savePerangkatDoc(mid, "RPP", judul, res.result);
+    renderRppHistory();
+    renderDashboard();
+    showToast(`RPP selesai dibuat: ${totalJp} JP (${dist.jumlahPertemuan} pertemuan @ ${jpp} JP)!`);
   } catch (err) {
     showToast(err.message, "error");
   } finally {
     btn.disabled = false;
-    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i><span>Generate Kisi-Kisi, Kartu &amp; Naskah Soal</span>`;
-    refreshIcons();
+    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i><span>Generate Modul Ajar / RPP Pembelajaran Mendalam</span>`;
+    if (window.lucide) window.lucide.createIcons();
   }
 });
 
-async function copyAsesmenExamView() {
-  if (!currentAsesmenBundle.examviewTxt) return showToast("Belum ada naskah ExamView.", "error");
-  try {
-    await navigator.clipboard.writeText(currentAsesmenBundle.examviewTxt);
-    showToast("Naskah format ExamView disalin!");
-  } catch {
-    const ta = document.createElement("textarea");
-    ta.value = currentAsesmenBundle.examviewTxt;
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand("copy");
-    document.body.removeChild(ta);
-    showToast("Naskah format ExamView disalin!");
+function renderRppHistory() {
+  renderHistoryList("rpp-history-list", "RPP", "rpp-output-container", "btn-word-rpp", ["btn-copy-rpp", "btn-to-lkpd"]);
+}
+
+function goToLkpdFromRpp() {
+  const mid = document.getElementById("rpp-mapel-id").value;
+  switchView("lkpd");
+  document.getElementById("lkpd-mapel-id").value = mid;
+  onLkpdMapelChange();
+  const st = getMapelSettings(mid);
+  document.getElementById("lkpd-jp-pertemuan").value = st.jpp;
+}
+
+// =====================================================================
+// SUBMENU 7: LKPD
+// =====================================================================
+function onLkpdMapelChange() {
+  const mid = document.getElementById("lkpd-mapel-id").value;
+  const rppList = perangkatData.filter((d) => d.jenis_dokumen === "RPP" && d.mapel_id === mid);
+  document.getElementById("lkpd-rpp-id").innerHTML =
+    `<option value="">-- Pilih Arsip RPP (Opsional) --</option>` +
+    rppList.map((r) => `<option value="${r.id}">${escapeHTML(r.judul_dokumen)}</option>`).join("");
+  const tpList = getAtpByMapel(mid);
+  document.getElementById("lkpd-tp-id").innerHTML =
+    `<option value="">-- Pilih TP (Opsional) --</option>` +
+    tpList.map((t) => `<option value="${t.id}">[${escapeHTML(t.kode_tp || "TP")}] ${escapeHTML(t.topik_materi)}</option>`).join("");
+  if (mid) document.getElementById("lkpd-jp-pertemuan").value = getMapelSettings(mid).jpp;
+}
+
+function onLkpdRppChange() {
+  const rppId = document.getElementById("lkpd-rpp-id").value;
+  const rpp = perangkatData.find((d) => d.id === rppId);
+  if (rpp) {
+    document.getElementById("lkpd-topik").value = `LKPD — ${rpp.judul_dokumen.replace(/^RPP\s*/i, "")}`;
   }
 }
 
-function downloadAsesmenExamViewTxt() {
-  if (!currentAsesmenBundle.examviewTxt) return showToast("Belum ada naskah ExamView.", "error");
-  const mapelObj = mapelList.find((m) => String(m.id) === String(el("asesmen-mapel-id")?.value));
-  const sem = el("asesmen-semester")?.value || "Ganjil";
-  const safeName = (mapelObj?.nama_mapel || "Asesmen").replace(/\s+/g, "_");
-  downloadTextFile(`Naskah_ExamView_${safeName}_${sem}.txt`, currentAsesmenBundle.examviewTxt);
-}
-
-function downloadAsesmenWord() {
-  if (!currentAsesmenBundle.fullHtml) return showToast("Belum ada paket asesmen.", "error");
-  const tmp = document.createElement("div");
-  tmp.innerHTML = currentAsesmenBundle.fullHtml;
-  tmp.querySelectorAll(".examview-hidden-raw").forEach((n) => n.remove());
-  const mapelObj = mapelList.find((m) => String(m.id) === String(el("asesmen-mapel-id")?.value));
-  const safeName = (mapelObj?.nama_mapel || "Asesmen").replace(/\s+/g, "_");
-  exportRawHTMLAsWord(tmp.innerHTML, `Asesmen_Lengkap_${safeName}.doc`, false);
-}
-
-// =============================================================================
-// [LOGIC JURNAL MENGAJAR]
-// =============================================================================
-function populateJurnalCPDropdown() {
-  const sel = el("jurnal-pilih-cp");
-  if (!sel) return;
-  const opts = allATPList
-    .map((tp) => {
-      const m = mapelList.find((x) => String(x.id) === String(tp.mapel_id));
-      const label = `[${tp.kode_tp || "TP"}] ${m?.nama_mapel || "-"} — ${(tp.topik_materi || tp.tujuan_pembelajaran || "").slice(0, 60)}`;
-      return `<option value="${escapeHTML(String(tp.id))}">${escapeHTML(label)}</option>`;
-    })
-    .join("");
-  sel.innerHTML = `<option value="">-- Pilih TP / Materi dari ATP --</option>${opts}`;
-}
-
-function applyCPToJurnal() {
-  const tpId = el("jurnal-pilih-cp")?.value;
-  const tp = allATPList.find((x) => String(x.id) === String(tpId));
-  if (!tp) return;
-  const m = mapelList.find((x) => String(x.id) === String(tp.mapel_id));
-  if (m) {
-    el("jurnal-mapel").value = m.nama_mapel || "";
-    if (!el("jurnal-kelas").value) el("jurnal-kelas").value = m.kelas || "";
-  }
-  el("jurnal-materi").value = tp.topik_materi || tp.tujuan_pembelajaran || "";
-}
-
-function resetJurnalForm() {
-  el("jurnal-form")?.reset();
-  if (el("jurnal-id")) el("jurnal-id").value = "";
-  if (el("jurnal-tanggal")) el("jurnal-tanggal").value = new Date().toISOString().slice(0, 10);
-  setText("form-jurnal-title", "Catat Jurnal Mengajar Baru");
-  el("btn-cancel-edit")?.classList.add("hidden");
-}
-
-el("jurnal-form")?.addEventListener("submit", async (e) => {
+document.getElementById("lkpd-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!checkSupabaseKeyReady()) return;
+  const mid = document.getElementById("lkpd-mapel-id").value;
+  const m = mapelData.find((x) => x.id === mid);
+  if (!m) return showToast("Pilih mapel terlebih dahulu.", "error");
+  const st = getMapelSettings(mid);
+  const rpp = perangkatData.find((d) => d.id === document.getElementById("lkpd-rpp-id").value);
+  const tp = atpData.find((t) => t.id === document.getElementById("lkpd-tp-id").value);
+  const btn = document.getElementById("btn-generate-lkpd");
+  btn.disabled = true;
+  btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Membuat LKPD...</span>`;
+  if (window.lucide) window.lucide.createIcons();
 
-  const id = el("jurnal-id").value;
+  try {
+    const res = await callAI({
+      jenis: "LKPD",
+      mapel: m.nama_mapel,
+      fase: m.fase,
+      kelas: m.kelas,
+      sekolah: profilData?.nama_sekolah || "",
+      namaGuru: currentUser.user_metadata?.nama || currentUser.email,
+      topik: document.getElementById("lkpd-topik").value.trim(),
+      tujuanPembelajaran: tp?.tujuan_pembelajaran || "-",
+      jpPerPertemuan: Number(document.getElementById("lkpd-jp-pertemuan").value) || st.jpp,
+      menitPerJp: st.mnt,
+      rppKonteks: rpp ? rpp.konten_html.replace(/<[^>]+>/g, " ") : "",
+      detail: document.getElementById("lkpd-catatan").value.trim(),
+    });
+    document.getElementById("lkpd-output-container").innerHTML = res.result;
+    document.getElementById("btn-word-lkpd").disabled = false;
+    await savePerangkatDoc(mid, "LKPD", document.getElementById("lkpd-topik").value.trim(), res.result);
+    renderLkpdHistory();
+    renderDashboard();
+    showToast("LKPD berhasil dibuat!");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i> Buat LKPD`;
+    if (window.lucide) window.lucide.createIcons();
+  }
+});
+
+function renderLkpdHistory() {
+  renderHistoryList("lkpd-history-list", "LKPD", "lkpd-output-container", "btn-word-lkpd");
+}
+
+// =====================================================================
+// SUBMENU 8: ASESMEN & KISI-KISI
+// =====================================================================
+function onAsesmenMapelChange() {
+  const mid = document.getElementById("asesmen-mapel-id").value;
+  const list = getAtpByMapel(mid);
+  document.getElementById("asesmen-tp-id").innerHTML = list.length
+    ? list.map((t) => `<option value="${t.id}">[${escapeHTML(t.kode_tp || "TP")}] ${escapeHTML(t.topik_materi)}</option>`).join("")
+    : `<option value="">-- Umum / Tanpa TP --</option>`;
+}
+
+document.getElementById("asesmen-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const mid = document.getElementById("asesmen-mapel-id").value;
+  const m = mapelData.find((x) => x.id === mid);
+  if (!m) return showToast("Pilih mapel terlebih dahulu.", "error");
+  const tp = atpData.find((t) => t.id === document.getElementById("asesmen-tp-id").value);
+  const bentuk = document.getElementById("asesmen-bentuk").value;
+  const topik = document.getElementById("asesmen-topik").value.trim() || tp?.topik_materi || m.nama_mapel;
+
+  const btn = document.getElementById("btn-generate-asesmen");
+  btn.disabled = true;
+  btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Menyusun...</span>`;
+  if (window.lucide) window.lucide.createIcons();
+
+  try {
+    const res = await callAI({
+      jenis: "ASESMEN",
+      mapel: m.nama_mapel,
+      fase: m.fase,
+      kelas: m.kelas,
+      sekolah: profilData?.nama_sekolah || "",
+      namaGuru: currentUser.user_metadata?.nama || currentUser.email,
+      tahunAjaran: m.tahun_ajaran || "2026/2027",
+      semester: document.getElementById("asesmen-semester").value,
+      topik,
+      tujuanPembelajaran: tp?.tujuan_pembelajaran || "-",
+      bentukAsesmen: bentuk,
+      pendekatanKktp: document.getElementById("asesmen-kktp").value,
+      jumlahSoal: Number(document.getElementById("asesmen-jumlah").value) || 10,
+      detail: document.getElementById("asesmen-catatan").value.trim(),
+    });
+    document.getElementById("asesmen-output-container").innerHTML = res.result;
+    document.getElementById("btn-word-asesmen").disabled = false;
+    await savePerangkatDoc(mid, "ASESMEN", `Asesmen (${bentuk}) — ${topik}`, res.result);
+    renderAsesmenHistory();
+    renderDashboard();
+    showToast("Paket asesmen & kisi-kisi berhasil dibuat!");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4"></i> Buat Soal`;
+    if (window.lucide) window.lucide.createIcons();
+  }
+});
+
+function renderAsesmenHistory() {
+  renderHistoryList("asesmen-history-list", "ASESMEN", "asesmen-output-container", "btn-word-asesmen");
+}
+
+// =====================================================================
+// PELAKSANAAN: JURNAL MENGAJAR
+// =====================================================================
+function populateJurnalTpDropdown() {
+  const sel = document.getElementById("jurnal-pilih-tp");
+  if (!sel) return;
+  sel.innerHTML =
+    `<option value="">-- Pilih TP / Materi dari ATP Tersimpan --</option>` +
+    atpData
+      .map((tp) => {
+        const m = mapelData.find((x) => x.id === tp.mapel_id);
+        return `<option value="${tp.id}">[${escapeHTML(tp.kode_tp || "TP")}] ${escapeHTML(m?.nama_mapel || "")} — ${escapeHTML(tp.topik_materi)}</option>`;
+      })
+      .join("");
+}
+
+function applyTpToJurnal() {
+  const tp = atpData.find((t) => t.id === document.getElementById("jurnal-pilih-tp").value);
+  if (!tp) return;
+  const m = mapelData.find((x) => x.id === tp.mapel_id);
+  if (m) {
+    document.getElementById("jurnal-mapel").value = m.nama_mapel;
+    document.getElementById("jurnal-kelas").value = m.kelas;
+  }
+  document.getElementById("jurnal-materi").value = `${tp.kode_tp || "TP"}: ${tp.topik_materi}`;
+}
+
+document.getElementById("jurnal-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = document.getElementById("jurnal-id").value;
+  const mapelName = document.getElementById("jurnal-mapel").value.trim();
+  const matchedMapel = mapelData.find((m) => m.nama_mapel.toLowerCase() === mapelName.toLowerCase());
   const payload = {
     user_id: currentUser.id,
-    tanggal: el("jurnal-tanggal").value,
-    jam_ke: el("jurnal-jam").value.trim(),
-    kelas: el("jurnal-kelas").value.trim(),
-    mapel: el("jurnal-mapel").value.trim(),
-    materi: el("jurnal-materi").value.trim(),
-    kehadiran: el("jurnal-kehadiran").value.trim(),
-    refleksi: el("jurnal-refleksi").value.trim(),
+    tanggal: document.getElementById("jurnal-tanggal").value,
+    jam_ke: document.getElementById("jurnal-jam").value.trim(),
+    kelas: document.getElementById("jurnal-kelas").value.trim(),
+    mata_pelajaran: mapelName,
+    materi: document.getElementById("jurnal-materi").value.trim(),
+    kehadiran: document.getElementById("jurnal-kehadiran").value.trim(),
+    foto_url: document.getElementById("jurnal-foto-url").value.trim() || null,
+    refleksi: document.getElementById("jurnal-refleksi").value.trim() || null,
+    mapel_id: matchedMapel?.id || null,
   };
 
-  // Optional: kompres foto kecil jika dipilih (disimpan hanya jika kolom foto_url tersedia)
-  const fotoInput = el("jurnal-foto");
-  const fotoFile = fotoInput?.files?.[0];
-  let fotoBase64 = null;
-  if (fotoFile) {
-    try {
-      fotoBase64 = await compressImageToDataURL(fotoFile, 640, 0.7);
-    } catch {
-      fotoBase64 = null;
-    }
+  let res;
+  if (id) {
+    res = await supabaseClient.from("jurnal_mengajar").update(payload).eq("id", id);
+  } else {
+    res = await supabaseClient.from("jurnal_mengajar").insert([payload]);
   }
-
-  try {
-    let res;
-    if (fotoBase64) {
-      res = id
-        ? await supabaseClient.from("jurnal_mengajar").update({ ...payload, foto_url: fotoBase64 }).eq("id", id)
-        : await supabaseClient.from("jurnal_mengajar").insert([{ ...payload, foto_url: fotoBase64 }]);
-      if (res.error) {
-        // Retry tanpa foto_url bila kolom belum ada di tabel
-        res = id
-          ? await supabaseClient.from("jurnal_mengajar").update(payload).eq("id", id)
-          : await supabaseClient.from("jurnal_mengajar").insert([payload]);
-      }
-    } else {
-      res = id
-        ? await supabaseClient.from("jurnal_mengajar").update(payload).eq("id", id)
-        : await supabaseClient.from("jurnal_mengajar").insert([payload]);
-    }
-    if (res.error) throw res.error;
-    resetJurnalForm();
-    showToast(id ? "Jurnal diperbarui!" : "Jurnal berhasil disimpan!");
-    await reloadAllData();
-  } catch (err) {
-    showToast(err.message, "error");
-  }
+  if (res.error) return showToast(res.error.message, "error");
+  resetJurnalForm();
+  await fetchJurnal();
+  renderJurnalTable();
+  renderDashboard();
+  showToast(id ? "Jurnal diperbarui." : "Jurnal disimpan.");
 });
 
+function getFilteredJurnal() {
+  const fb = document.getElementById("filter-bulan").value;
+  return fb ? jurnalData.filter((j) => (j.tanggal || "").startsWith(fb)) : jurnalData;
+}
+
 function renderJurnalTable() {
-  const filterBulan = el("filter-bulan")?.value || "";
-  const filtered = filterBulan
-    ? jurnalList.filter((j) => String(j.tanggal || "").startsWith(filterBulan))
-    : jurnalList;
-
-  setText("print-periode", filterBulan || "Semua Data");
-  setText("print-nama-guru", profilSekolah?.nama_guru || currentUser?.user_metadata?.nama_lengkap || "-");
-  setText("print-ttd-guru", profilSekolah?.nama_guru || "( ........................ )");
-  setText("print-ttd-kepsek", profilSekolah?.kepala_sekolah || "( ........................ )");
-  setHTML("print-kop-area", buildKopHTML());
-
-  if (!filtered.length) {
-    setHTML(
-      "jurnal-tbody",
-      `<tr><td colspan="9" class="py-8 text-center text-slate-400">Belum ada catatan jurnal untuk periode ini.</td></tr>`
-    );
+  const tbody = document.getElementById("jurnal-tbody");
+  const data = getFilteredJurnal();
+  if (!data.length) {
+    tbody.innerHTML = `<tr><td colspan="9" class="py-8 text-center text-slate-400">Belum ada data jurnal.</td></tr>`;
     return;
   }
-
-  setHTML(
-    "jurnal-tbody",
-    filtered
-      .map(
-        (j, i) => `
-        <tr>
-          <td class="py-2.5 px-2 text-center">${i + 1}</td>
-          <td class="py-2.5 px-2 whitespace-nowrap">${escapeHTML(j.tanggal || "-")}</td>
-          <td class="py-2.5 px-2 whitespace-nowrap">${escapeHTML(j.jam_ke || "-")}</td>
-          <td class="py-2.5 px-2">${escapeHTML(j.kelas || "-")}</td>
-          <td class="py-2.5 px-2 font-medium text-slate-800">${escapeHTML(j.mapel || "-")}</td>
-          <td class="py-2.5 px-2">${escapeHTML(j.materi || "-")}</td>
-          <td class="py-2.5 px-2">${escapeHTML(j.kehadiran || "-")}</td>
-          <td class="py-2.5 px-2 text-slate-500">${escapeHTML(j.refleksi || "-")}</td>
-          <td class="py-2.5 px-2 text-center whitespace-nowrap no-print">
-            <button type="button" onclick="editJurnal('${escapeHTML(String(j.id))}')" class="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-[10px] font-semibold mr-1">Edit</button>
-            <button type="button" onclick="deleteJurnal('${escapeHTML(String(j.id))}')" class="px-2 py-1 rounded bg-red-50 hover:bg-red-100 text-red-600 text-[10px] font-semibold">Hapus</button>
-          </td>
-        </tr>`
-      )
-      .join("")
-  );
+  tbody.innerHTML = data
+    .map(
+      (j, idx) => `
+    <tr class="hover:bg-slate-50 align-top">
+      <td class="py-2.5 px-2.5">${idx + 1}</td>
+      <td class="py-2.5 px-2.5 whitespace-nowrap">${escapeHTML(j.tanggal)}</td>
+      <td class="py-2.5 px-2.5">${escapeHTML(j.jam_ke)}</td>
+      <td class="py-2.5 px-2.5 font-semibold text-emerald-700">${escapeHTML(j.kelas)}</td>
+      <td class="py-2.5 px-2.5">${escapeHTML(j.mata_pelajaran)}</td>
+      <td class="py-2.5 px-2.5">${escapeHTML(j.materi)}</td>
+      <td class="py-2.5 px-2.5">${escapeHTML(j.kehadiran)}</td>
+      <td class="py-2.5 px-2.5">${j.foto_url ? `<a href="${escapeHTML(j.foto_url)}" target="_blank" rel="noopener" class="text-blue-600 hover:underline font-semibold block">📷 Foto Bukti</a>` : ""}${escapeHTML(j.refleksi || "-")}</td>
+      <td class="py-2.5 px-2.5 text-center whitespace-nowrap no-print">
+        <button onclick="editJurnal('${j.id}')" class="p-1 text-emerald-600 hover:text-emerald-800"><i data-lucide="pencil" class="w-4 h-4 inline"></i></button>
+        <button onclick="deleteJurnal('${j.id}')" class="p-1 text-rose-500 hover:text-rose-700"><i data-lucide="trash-2" class="w-4 h-4 inline"></i></button>
+      </td>
+    </tr>`
+    )
+    .join("");
+  if (window.lucide) window.lucide.createIcons();
 }
 
 function editJurnal(id) {
-  const j = jurnalList.find((x) => String(x.id) === String(id));
+  const j = jurnalData.find((x) => x.id === id);
   if (!j) return;
-  el("jurnal-id").value = j.id;
-  el("jurnal-tanggal").value = j.tanggal || "";
-  el("jurnal-jam").value = j.jam_ke || "";
-  el("jurnal-kelas").value = j.kelas || "";
-  el("jurnal-mapel").value = j.mapel || "";
-  el("jurnal-materi").value = j.materi || "";
-  el("jurnal-kehadiran").value = j.kehadiran || "";
-  el("jurnal-refleksi").value = j.refleksi || "";
-  setText("form-jurnal-title", "Edit Jurnal Mengajar");
-  el("btn-cancel-edit")?.classList.remove("hidden");
+  document.getElementById("jurnal-id").value = j.id;
+  document.getElementById("jurnal-tanggal").value = j.tanggal;
+  document.getElementById("jurnal-jam").value = j.jam_ke;
+  document.getElementById("jurnal-kelas").value = j.kelas;
+  document.getElementById("jurnal-mapel").value = j.mata_pelajaran;
+  document.getElementById("jurnal-materi").value = j.materi;
+  document.getElementById("jurnal-kehadiran").value = j.kehadiran;
+  document.getElementById("jurnal-foto-url").value = j.foto_url || "";
+  document.getElementById("jurnal-refleksi").value = j.refleksi || "";
+  document.getElementById("btn-cancel-edit").classList.remove("hidden");
+  document.getElementById("btn-save-jurnal").querySelector("span").textContent = "Update Jurnal";
   window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function resetJurnalForm() {
+  document.getElementById("jurnal-form").reset();
+  document.getElementById("jurnal-id").value = "";
+  setDefaultDates();
+  document.getElementById("btn-cancel-edit").classList.add("hidden");
+  document.getElementById("btn-save-jurnal").querySelector("span").textContent = "Simpan Jurnal";
 }
 
 async function deleteJurnal(id) {
   if (!confirm("Hapus catatan jurnal ini?")) return;
-  try {
-    const { error } = await supabaseClient.from("jurnal_mengajar").delete().eq("id", id);
-    if (error) throw error;
-    showToast("Jurnal dihapus.");
-    await reloadAllData();
-  } catch (err) {
-    showToast(err.message, "error");
-  }
+  await supabaseClient.from("jurnal_mengajar").delete().eq("id", id);
+  await fetchJurnal();
+  renderJurnalTable();
+  renderDashboard();
 }
 
-function exportJurnalCSV() {
-  const filterBulan = el("filter-bulan")?.value || "";
-  const data = filterBulan ? jurnalList.filter((j) => String(j.tanggal || "").startsWith(filterBulan)) : jurnalList;
-  if (!data.length) return showToast("Tidak ada data jurnal untuk diekspor.", "warning");
-  const header = ["No", "Tanggal", "Jam Ke", "Kelas", "Mata Pelajaran", "Materi", "Kehadiran", "Refleksi"];
-  const rows = data.map((j, i) => [
-    i + 1, j.tanggal, j.jam_ke, j.kelas, j.mapel, j.materi, j.kehadiran, j.refleksi,
-  ].map(csvEscape).join(","));
-  downloadTextFile(`Jurnal_Mengajar_${filterBulan || "Semua"}.csv`, [header.join(","), ...rows].join("\n"), "text/csv;charset=utf-8");
+function exportToCSV() {
+  const data = getFilteredJurnal();
+  if (!data.length) return showToast("Tidak ada data untuk diexport.", "warning");
+  const csvEsc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const headers = ["No", "Tanggal", "Jam Ke", "Kelas", "Mata Pelajaran", "Materi", "Kehadiran", "Foto Drive", "Refleksi"];
+  const rows = data.map((i, idx) => [idx + 1, i.tanggal, i.jam_ke, i.kelas, i.mata_pelajaran, i.materi, i.kehadiran, i.foto_url || "", i.refleksi || ""].map(csvEsc).join(","));
+  const csv = "\uFEFF" + [headers.join(","), ...rows].join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+  a.download = `Jurnal_Mengajar_${document.getElementById("filter-bulan").value || "Semua"}.csv`;
+  a.click();
 }
 
 function printLaporanPDF() {
+  const kop = profilData?.kop_gambar
+    ? `<img src="${profilData.kop_gambar}" style="width:100%;max-height:130px;object-fit:contain;" />`
+    : `<h3 style="margin:0;">${escapeHTML(profilData?.nama_sekolah || "")}</h3><p style="margin:0;font-size:11px;">${escapeHTML(profilData?.alamat_sekolah || "")}</p>`;
+  document.getElementById("print-kop-container").innerHTML = kop;
+  document.getElementById("print-nama-guru").textContent = currentUser.user_metadata?.nama || currentUser.email;
+  document.getElementById("print-periode").textContent = document.getElementById("filter-bulan").value || "Semua Periode";
+  document.getElementById("print-ttd-kepsek").textContent = profilData?.nama_kepsek || "( ........................... )";
+  document.getElementById("print-nip-kepsek").textContent = `NIP. ${profilData?.nip_kepsek || "-"}`;
+  document.getElementById("print-ttd-guru").textContent = currentUser.user_metadata?.nama || currentUser.email;
+  document.getElementById("print-nip-guru").textContent = `NIP. ${profilData?.nip_guru || "-"}`;
   window.print();
 }
 
-// =============================================================================
-// [LOGIC ABSENSI & NILAI SISWA]
-// =============================================================================
-function populateSiswaDropdowns() {
-  const classes = [...new Set(siswaList.map((s) => s.kelas).filter(Boolean))].sort();
-  const selKelas = el("absensi-filter-kelas");
-  if (selKelas) {
-    const prev = selKelas.value;
-    selKelas.innerHTML = `<option value="">Semua Kelas</option>` + classes.map((c) => `<option value="${escapeHTML(c)}">${escapeHTML(c)}</option>`).join("");
-    if (prev) selKelas.value = prev;
-  }
-
-  const selSiswa = el("nilai-siswa-id");
-  if (selSiswa) {
-    selSiswa.innerHTML =
-      `<option value="">-- Pilih Siswa --</option>` +
-      siswaList.map((s) => `<option value="${escapeHTML(String(s.id))}">${escapeHTML(s.nama)} (${escapeHTML(s.kelas || "-")})</option>`).join("");
-  }
-}
-
-el("siswa-form")?.addEventListener("submit", async (e) => {
+// =====================================================================
+// PELAKSANAAN: ABSENSI & DATA SISWA
+// =====================================================================
+document.getElementById("siswa-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const payload = {
-    user_id: currentUser?.id,
-    nama: el("siswa-nama").value.trim(),
-    nis: el("siswa-nis").value.trim(),
-    kelas: el("siswa-kelas").value.trim(),
+    user_id: currentUser.id,
+    kelas: document.getElementById("siswa-kelas").value.trim(),
+    nis: document.getElementById("siswa-nis").value.trim() || null,
+    nama_siswa: document.getElementById("siswa-nama").value.trim(),
   };
-  try {
-    const { error } = await supabaseClient.from("data_siswa").insert([payload]);
-    if (error) throw error;
-    el("siswa-form").reset();
-    showToast("Siswa ditambahkan!");
-    await reloadAllData();
-  } catch {
-    siswaList.push({ ...payload, id: `local_${Date.now()}` });
-    writeLocalStore("data_siswa", siswaList);
-    el("siswa-form").reset();
-    populateSiswaDropdowns();
-    renderAbsensiTable();
-    showToast("Siswa disimpan lokal di browser.", "warning");
-  }
+  const { error } = await supabaseClient.from("data_siswa").insert([payload]);
+  if (error) return showToast(error.message, "error");
+  document.getElementById("siswa-nama").value = "";
+  document.getElementById("siswa-nis").value = "";
+  showToast("Siswa ditambahkan.");
+  await fetchSiswa();
+  renderAbsensiTable();
+  renderNilaiTable();
+  renderDashboard();
 });
 
+async function importBulkSiswa() {
+  const kelas = document.getElementById("siswa-kelas").value.trim();
+  const raw = document.getElementById("siswa-bulk-text").value;
+  const names = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (!kelas) return showToast("Isi kolom Kelas terlebih dahulu.", "warning");
+  if (!names.length) return showToast("Tempel daftar nama siswa (1 nama per baris).", "warning");
+  const rows = names.map((nama_siswa) => ({ user_id: currentUser.id, kelas, nama_siswa }));
+  const { error } = await supabaseClient.from("data_siswa").insert(rows);
+  if (error) return showToast(error.message, "error");
+  document.getElementById("siswa-bulk-text").value = "";
+  showToast(`${rows.length} siswa berhasil diimpor ke kelas ${kelas}!`);
+  await fetchSiswa();
+  renderAbsensiTable();
+  renderNilaiTable();
+  renderDashboard();
+}
+
 async function deleteSiswa(id) {
-  if (!confirm("Hapus data siswa ini?")) return;
-  try {
-    if (!String(id).startsWith("local_")) {
-      const { error } = await supabaseClient.from("data_siswa").delete().eq("id", id);
-      if (error) throw error;
-    }
-    siswaList = siswaList.filter((s) => String(s.id) !== String(id));
-    writeLocalStore("data_siswa", siswaList);
-    populateSiswaDropdowns();
-    renderAbsensiTable();
-    showToast("Siswa dihapus.");
-  } catch (err) {
-    showToast(err.message, "error");
-  }
+  if (!confirm("Hapus data siswa ini beserta riwayat absensi & nilai?")) return;
+  await supabaseClient.from("data_siswa").delete().eq("id", id);
+  await fetchSiswa();
+  renderAbsensiTable();
+  renderNilaiTable();
+  renderDashboard();
 }
 
 function renderAbsensiTable() {
-  const tgl = el("absensi-tanggal")?.value || new Date().toISOString().slice(0, 10);
-  const kelasFilter = el("absensi-filter-kelas")?.value || "";
-  const list = kelasFilter ? siswaList.filter((s) => s.kelas === kelasFilter) : siswaList;
+  const tbody = document.getElementById("absensi-tbody");
+  const fk = document.getElementById("absensi-filter-kelas").value;
+  const list = fk ? siswaData.filter((s) => s.kelas === fk) : siswaData;
+  const hadir = list.filter((s) => absensiMap[s.id] === "Hadir").length;
+  const tercatat = list.filter((s) => absensiMap[s.id]).length;
+  document.getElementById("absensi-ringkas-badge").textContent = tercatat ? `Hadir ${hadir}/${tercatat} (${Math.round((hadir / tercatat) * 100)}%)` : "Belum ada presensi";
 
   if (!list.length) {
-    setHTML("absensi-tbody", `<tr><td colspan="5" class="py-6 text-center text-slate-400">Belum ada data siswa.</td></tr>`);
+    tbody.innerHTML = `<tr><td colspan="4" class="py-8 text-center text-slate-400">Belum ada data siswa. Tambahkan di panel kiri.</td></tr>`;
     return;
   }
-
-  setHTML(
-    "absensi-tbody",
-    list
-      .map((s, i) => {
-        const rec = absensiList.find((a) => String(a.siswa_id) === String(s.id) && a.tanggal === tgl);
-        const st = rec?.status || "H";
-        const btnCls = (code) =>
-          st === code
-            ? code === "H"
-              ? "bg-emerald-600 text-white"
-              : code === "S"
-              ? "bg-amber-500 text-white"
-              : code === "I"
-              ? "bg-blue-600 text-white"
-              : "bg-red-600 text-white"
-            : "bg-slate-100 text-slate-600 hover:bg-slate-200";
-        return `
-          <tr>
-            <td class="py-2 px-2">${i + 1}</td>
-            <td class="py-2 px-2 font-medium text-slate-800">${escapeHTML(s.nama)}</td>
-            <td class="py-2 px-2 text-slate-500">${escapeHTML(s.kelas || "-")}</td>
-            <td class="py-2 px-2 text-center whitespace-nowrap">
-              ${["H", "S", "I", "A"].map((c) => `<button type="button" onclick="setAbsensiStatus('${escapeHTML(String(s.id))}', '${tgl}', '${c}')" class="w-7 h-7 rounded-md text-[11px] font-bold mx-0.5 ${btnCls(c)}">${c}</button>`).join("")}
-            </td>
-            <td class="py-2 px-2 text-center">
-              <button type="button" onclick="deleteSiswa('${escapeHTML(String(s.id))}')" class="text-red-500 hover:underline text-[10px] font-semibold">Hapus</button>
-            </td>
-          </tr>`;
-      })
-      .join("")
-  );
+  const statuses = [
+    { code: "H", label: "Hadir", on: "bg-emerald-600 text-white border-emerald-600" },
+    { code: "S", label: "Sakit", on: "bg-amber-500 text-white border-amber-500" },
+    { code: "I", label: "Izin", on: "bg-blue-600 text-white border-blue-600" },
+    { code: "A", label: "Alpa", on: "bg-rose-600 text-white border-rose-600" },
+  ];
+  tbody.innerHTML = list
+    .map((s) => {
+      const cur = absensiMap[s.id] || "";
+      const btns = statuses
+        .map((st) => `<button onclick="setAbsensi('${s.id}', '${st.label}')" class="w-8 h-7 rounded-lg border text-[11px] font-bold transition ${cur === st.label ? st.on : "bg-white text-slate-600 border-slate-300 hover:bg-slate-50"}">${st.code}</button>`)
+        .join(" ");
+      return `<tr>
+        <td class="py-2 px-3 font-semibold text-emerald-700">${escapeHTML(s.kelas)}</td>
+        <td class="py-2 px-3">${escapeHTML(s.nama_siswa)}</td>
+        <td class="py-2 px-3 text-center space-x-1">${btns}</td>
+        <td class="py-2 px-3 text-center"><button onclick="deleteSiswa('${s.id}')" class="text-slate-400 hover:text-rose-600"><i data-lucide="trash-2" class="w-4 h-4 inline"></i></button></td>
+      </tr>`;
+    })
+    .join("");
+  if (window.lucide) window.lucide.createIcons();
 }
 
-async function setAbsensiStatus(siswaId, tanggal, status) {
-  const existing = absensiList.find((a) => String(a.siswa_id) === String(siswaId) && a.tanggal === tanggal);
-  try {
-    if (existing && !String(existing.id).startsWith("local_")) {
-      const { error } = await supabaseClient.from("absensi_siswa").update({ status }).eq("id", existing.id);
-      if (error) throw error;
-      existing.status = status;
-    } else if (!existing) {
-      const { data, error } = await supabaseClient
-        .from("absensi_siswa")
-        .insert([{ user_id: currentUser.id, siswa_id: siswaId, tanggal, status }])
-        .select()
-        .single();
-      if (error) throw error;
-      absensiList.push(data);
-    }
-  } catch {
-    if (existing) existing.status = status;
-    else absensiList.push({ id: `local_${Date.now()}`, siswa_id: siswaId, tanggal, status });
-    writeLocalStore("absensi_siswa", absensiList);
-  }
-  renderAbsensiTable();
+async function setAbsensi(siswaId, status) {
+  const tanggal = document.getElementById("absensi-tanggal").value;
+  const { error } = await supabaseClient
+    .from("absensi_siswa")
+    .upsert({ user_id: currentUser.id, siswa_id: siswaId, tanggal, status }, { onConflict: "siswa_id,tanggal" });
+  if (error) return showToast(error.message, "error");
+  absensiMap[siswaId] = status;
+  await fetchAbsensi();
+  renderDashboard();
 }
 
-function exportAbsensiCSV() {
-  if (!absensiList.length) return showToast("Belum ada data absensi.", "warning");
-  const header = ["Tanggal", "Siswa", "Kelas", "Status"];
-  const rows = absensiList.map((a) => {
-    const s = siswaList.find((x) => String(x.id) === String(a.siswa_id));
-    return [a.tanggal, s?.nama || "-", s?.kelas || "-", a.status].map(csvEscape).join(",");
-  });
-  downloadTextFile("Rekap_Absensi_Siswa.csv", [header.join(","), ...rows].join("\n"), "text/csv;charset=utf-8");
+async function markAllHadir() {
+  const tanggal = document.getElementById("absensi-tanggal").value;
+  const fk = document.getElementById("absensi-filter-kelas").value;
+  const list = fk ? siswaData.filter((s) => s.kelas === fk) : siswaData;
+  if (!list.length) return;
+  const rows = list.map((s) => ({ user_id: currentUser.id, siswa_id: s.id, tanggal, status: "Hadir" }));
+  const { error } = await supabaseClient.from("absensi_siswa").upsert(rows, { onConflict: "siswa_id,tanggal" });
+  if (error) return showToast(error.message, "error");
+  showToast(`${rows.length} siswa ditandai Hadir.`);
+  await fetchAbsensi();
+  renderDashboard();
 }
 
-el("nilai-form")?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const payload = {
-    user_id: currentUser?.id,
-    siswa_id: el("nilai-siswa-id").value,
-    mapel: el("nilai-mapel").value.trim(),
-    jenis_penilaian: el("nilai-jenis").value.trim(),
-    nilai: Number(el("nilai-skor").value) || 0,
-  };
-  try {
-    const { data, error } = await supabaseClient.from("nilai_siswa").insert([payload]).select().single();
-    if (error) throw error;
-    nilaiList.unshift(data);
-    showToast("Nilai disimpan!");
-  } catch {
-    nilaiList.unshift({ ...payload, id: `local_${Date.now()}` });
-    writeLocalStore("nilai_siswa", nilaiList);
-    showToast("Nilai disimpan lokal di browser.", "warning");
-  }
-  el("nilai-form").reset();
+// =====================================================================
+// EVALUASI: PENGOLAHAN & ANALISIS NILAI AI
+// =====================================================================
+async function fetchNilai() {
+  const mapel = document.getElementById("nilai-mapel").value.trim();
+  const { data } = await supabaseClient.from("nilai_siswa").select("*").eq("mata_pelajaran", mapel);
+  nilaiMap = {};
+  (data || []).forEach((r) => { nilaiMap[r.siswa_id] = r; });
   renderNilaiTable();
-});
+}
 
 function renderNilaiTable() {
-  if (!nilaiList.length) {
-    setHTML("nilai-tbody", `<tr><td colspan="8" class="py-6 text-center text-slate-400">Belum ada data nilai.</td></tr>`);
+  const tbody = document.getElementById("nilai-tbody");
+  const fk = document.getElementById("nilai-filter-kelas").value;
+  const kktp = Number(document.getElementById("nilai-kktp").value) || 75;
+  const list = fk ? siswaData.filter((s) => s.kelas === fk) : siswaData;
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="10" class="py-8 text-center text-slate-400">Tambahkan siswa di menu Absensi & Data Siswa.</td></tr>`;
+    document.getElementById("nilai-stats-bar").innerHTML = "";
     return;
   }
-  setHTML(
-    "nilai-tbody",
-    nilaiList
-      .map((n, i) => {
-        const s = siswaList.find((x) => String(x.id) === String(n.siswa_id));
-        const tuntas = Number(n.nilai) >= 75;
-        return `
-          <tr>
-            <td class="py-2 px-2">${i + 1}</td>
-            <td class="py-2 px-2 font-medium text-slate-800">${escapeHTML(s?.nama || "-")}</td>
-            <td class="py-2 px-2 text-slate-500">${escapeHTML(s?.kelas || "-")}</td>
-            <td class="py-2 px-2">${escapeHTML(n.mapel || "-")}</td>
-            <td class="py-2 px-2">${escapeHTML(n.jenis_penilaian || "-")}</td>
-            <td class="py-2 px-2 text-center font-bold ${tuntas ? "text-emerald-700" : "text-red-600"}">${escapeHTML(n.nilai)}</td>
-            <td class="py-2 px-2 text-center"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${tuntas ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"}">${tuntas ? "Tuntas" : "Remedial"}</span></td>
-            <td class="py-2 px-2 text-center"><button type="button" onclick="deleteNilai('${escapeHTML(String(n.id))}')" class="text-red-500 hover:underline text-[10px] font-semibold">Hapus</button></td>
-          </tr>`;
-      })
-      .join("")
-  );
+
+  let tuntas = 0, remedial = 0, sumAvg = 0, scored = 0;
+  tbody.innerHTML = list
+    .map((s, idx) => {
+      const n = nilaiMap[s.id] || { nilai_tugas: 0, nilai_uh: 0, nilai_sts: 0, nilai_sas: 0 };
+      const avg = (Number(n.nilai_tugas) + Number(n.nilai_uh) + Number(n.nilai_sts) + Number(n.nilai_sas)) / 4;
+      if (avg > 0) {
+        sumAvg += avg; scored++;
+        if (avg >= kktp) tuntas++; else remedial++;
+      }
+      const badge = avg === 0
+        ? `<span class="text-slate-400">-</span>`
+        : avg >= kktp
+        ? `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">Tuntas</span>`
+        : `<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold text-[10px]">Remedial</span>`;
+      return `<tr>
+        <td class="py-2 px-2">${idx + 1}</td>
+        <td class="py-2 px-2 font-semibold text-emerald-700">${escapeHTML(s.kelas)}</td>
+        <td class="py-2 px-2">${escapeHTML(s.nama_siswa)}</td>
+        <td class="py-2 px-2 text-center"><input type="number" min="0" max="100" id="tgs-${s.id}" value="${n.nilai_tugas}" class="w-14 px-1 py-1 border rounded text-center" /></td>
+        <td class="py-2 px-2 text-center"><input type="number" min="0" max="100" id="uh-${s.id}" value="${n.nilai_uh}" class="w-14 px-1 py-1 border rounded text-center" /></td>
+        <td class="py-2 px-2 text-center"><input type="number" min="0" max="100" id="sts-${s.id}" value="${n.nilai_sts}" class="w-14 px-1 py-1 border rounded text-center" /></td>
+        <td class="py-2 px-2 text-center"><input type="number" min="0" max="100" id="sas-${s.id}" value="${n.nilai_sas}" class="w-14 px-1 py-1 border rounded text-center" /></td>
+        <td class="py-2 px-2 text-center font-bold">${avg.toFixed(1)}</td>
+        <td class="py-2 px-2 text-center">${badge}</td>
+        <td class="py-2 px-2 text-center"><button onclick="saveNilai('${s.id}')" class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold">Simpan</button></td>
+      </tr>`;
+    })
+    .join("");
+
+  document.getElementById("nilai-stats-bar").innerHTML = `
+    <span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-semibold">Dinilai: ${scored}/${list.length}</span>
+    <span class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-800 font-semibold">Rata-rata: ${scored ? (sumAvg / scored).toFixed(1) : "-"}</span>
+    <span class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 font-semibold">Tuntas: ${tuntas}</span>
+    <span class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-800 font-semibold">Remedial: ${remedial}</span>
+  `;
 }
 
-async function deleteNilai(id) {
-  if (!confirm("Hapus nilai ini?")) return;
-  try {
-    if (!String(id).startsWith("local_")) await supabaseClient.from("nilai_siswa").delete().eq("id", id);
-  } catch {}
-  nilaiList = nilaiList.filter((n) => String(n.id) !== String(id));
-  writeLocalStore("nilai_siswa", nilaiList);
-  renderNilaiTable();
+async function saveNilai(siswaId) {
+  const mapel = document.getElementById("nilai-mapel").value.trim() || "Umum";
+  const payload = {
+    user_id: currentUser.id,
+    siswa_id: siswaId,
+    mata_pelajaran: mapel,
+    nilai_tugas: Number(document.getElementById(`tgs-${siswaId}`).value) || 0,
+    nilai_uh: Number(document.getElementById(`uh-${siswaId}`).value) || 0,
+    nilai_sts: Number(document.getElementById(`sts-${siswaId}`).value) || 0,
+    nilai_sas: Number(document.getElementById(`sas-${siswaId}`).value) || 0,
+  };
+  const { error } = await supabaseClient.from("nilai_siswa").upsert(payload, { onConflict: "siswa_id,mata_pelajaran" });
+  if (error) return showToast(error.message, "error");
+  showToast("Nilai siswa disimpan.");
+  await fetchAllNilaiForDash();
+  await fetchNilai();
+  renderDashboard();
 }
 
 function exportNilaiCSV() {
-  if (!nilaiList.length) return showToast("Belum ada data nilai.", "warning");
-  const header = ["Siswa", "Kelas", "Mapel", "Jenis", "Nilai", "Status"];
-  const rows = nilaiList.map((n) => {
-    const s = siswaList.find((x) => String(x.id) === String(n.siswa_id));
-    return [s?.nama || "-", s?.kelas || "-", n.mapel, n.jenis_penilaian, n.nilai, Number(n.nilai) >= 75 ? "Tuntas" : "Remedial"].map(csvEscape).join(",");
+  const fk = document.getElementById("nilai-filter-kelas").value;
+  const list = fk ? siswaData.filter((s) => s.kelas === fk) : siswaData;
+  if (!list.length) return showToast("Tidak ada data nilai.", "warning");
+  const headers = ["No", "Kelas", "Nama Siswa", "Tugas", "UH", "STS", "SAS", "Rata-rata"];
+  const rows = list.map((s, idx) => {
+    const n = nilaiMap[s.id] || { nilai_tugas: 0, nilai_uh: 0, nilai_sts: 0, nilai_sas: 0 };
+    const avg = ((Number(n.nilai_tugas) + Number(n.nilai_uh) + Number(n.nilai_sts) + Number(n.nilai_sas)) / 4).toFixed(1);
+    return [idx + 1, `"${s.kelas}"`, `"${s.nama_siswa}"`, n.nilai_tugas, n.nilai_uh, n.nilai_sts, n.nilai_sas, avg].join(",");
   });
-  downloadTextFile("Rekap_Nilai_Siswa.csv", [header.join(","), ...rows].join("\n"), "text/csv;charset=utf-8");
+  const csv = "\uFEFF" + [headers.join(","), ...rows].join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+  a.download = `Leger_Nilai_${fk || "Semua"}.csv`;
+  a.click();
 }
 
-// =============================================================================
-// [LOGIC ARSIP DOKUMEN]
-// =============================================================================
-function renderArsipList() {
-  const jenisFilter = el("arsip-filter-jenis")?.value || "";
-  const list = jenisFilter ? dokumenList.filter((d) => d.jenis_dokumen === jenisFilter) : dokumenList;
-  if (!list.length) {
-    setHTML("arsip-list", `<div class="col-span-full py-10 text-center text-xs text-slate-400">Belum ada dokumen tersimpan untuk filter ini.</div>`);
-    return;
-  }
+async function runAnalisisNilaiAI() {
+  const fk = document.getElementById("nilai-filter-kelas").value;
+  const mapel = document.getElementById("nilai-mapel").value.trim() || "Umum";
+  const kktp = Number(document.getElementById("nilai-kktp").value) || 75;
+  const list = fk ? siswaData.filter((s) => s.kelas === fk) : siswaData;
+  if (!list.length) return showToast("Belum ada data siswa.", "warning");
+  const ringkasanNilai = list
+    .map((s) => {
+      const n = nilaiMap[s.id] || { nilai_tugas: 0, nilai_uh: 0, nilai_sts: 0, nilai_sas: 0 };
+      const avg = ((Number(n.nilai_tugas) + Number(n.nilai_uh) + Number(n.nilai_sts) + Number(n.nilai_sas)) / 4).toFixed(1);
+      return `- ${s.nama_siswa} (${s.kelas}): Tugas=${n.nilai_tugas}, UH=${n.nilai_uh}, STS=${n.nilai_sts}, SAS=${n.nilai_sas}, Rata=${avg}`;
+    })
+    .join("\n");
 
-  setHTML(
-    "arsip-list",
-    list
-      .map(
-        (d) => `
-        <div class="border border-slate-200 rounded-xl p-4 bg-slate-50/50 flex flex-col justify-between gap-3">
-          <div>
-            <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">${escapeHTML(d.jenis_dokumen)}</span>
-            <h4 class="text-xs font-bold text-slate-900 mt-1.5">${escapeHTML(d.judul_dokumen || "Dokumen")}</h4>
-            <p class="text-[10px] text-slate-500 mt-0.5">${escapeHTML(getNamaMapelById(d.mapel_id))} • ${d.created_at ? new Date(d.created_at).toLocaleDateString("id-ID") : "-"}</p>
-          </div>
-          <div class="flex gap-2">
-            <button type="button" onclick="openModalArsip('${escapeHTML(String(d.id))}')" class="flex-1 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-[11px] font-semibold">Lihat</button>
-            <button type="button" onclick="deleteArsipDokumen('${escapeHTML(String(d.id))}')" class="px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 text-[11px] font-semibold">Hapus</button>
-          </div>
-        </div>`
-      )
-      .join("")
-  );
-}
+  const btn = document.getElementById("btn-analisis-nilai");
+  btn.disabled = true;
+  btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> Menganalisis...`;
+  if (window.lucide) window.lucide.createIcons();
 
-function openModalArsip(id) {
-  const doc = dokumenList.find((d) => String(d.id) === String(id));
-  if (!doc) return;
-  setText("modal-arsip-title", doc.judul_dokumen || "Pratinjau Dokumen");
-  const tmp = document.createElement("div");
-  tmp.innerHTML = doc.konten_html || "";
-  tmp.querySelectorAll(".examview-hidden-raw").forEach((n) => n.remove());
-  setHTML("modal-arsip-body", tmp.innerHTML);
-  el("modal-arsip")?.classList.remove("hidden");
-  refreshIcons();
-}
-
-function closeModalArsip() {
-  el("modal-arsip")?.classList.add("hidden");
-}
-
-async function deleteArsipDokumen(id) {
-  if (!confirm("Hapus dokumen arsip ini?")) return;
   try {
-    const { error } = await supabaseClient.from("dokumen_perangkat").delete().eq("id", id);
-    if (error) throw error;
-    await refreshPlanningProgress();
-    showToast("Dokumen dihapus.");
+    const refleksi = jurnalData.slice(0, 6).map((j) => `${j.tanggal} (${j.materi}): ${j.refleksi || "-"}`).join("\n");
+    const res = await callAI({
+      jenis: "ANALISIS_NILAI",
+      sekolah: profilData?.nama_sekolah || "",
+      mapel,
+      kelas: fk || "Semua Kelas",
+      kktpNilai: kktp,
+      ringkasanNilai,
+      detail: refleksi,
+    });
+    document.getElementById("nilai-ai-output-card").classList.remove("hidden");
+    document.getElementById("nilai-ai-output-container").innerHTML = res.result;
+    showToast("Analisis hasil belajar AI selesai!");
   } catch (err) {
     showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<i data-lucide="sparkles" class="w-3.5 h-3.5"></i> Analisis Kuat/Lemah (AI)`;
+    if (window.lucide) window.lucide.createIcons();
   }
 }
 
-// =============================================================================
-// [LOGIC PROFIL SEKOLAH & KOP SURAT GAMBAR]
-// =============================================================================
-function hydrateProfilForm() {
-  if (el("profil-nama-sekolah")) el("profil-nama-sekolah").value = profilSekolah?.nama_sekolah || "";
-  if (el("profil-nama-guru")) el("profil-nama-guru").value = profilSekolah?.nama_guru || currentUser?.user_metadata?.nama_lengkap || "";
-  if (el("profil-nip-guru")) el("profil-nip-guru").value = profilSekolah?.nip_guru || "";
-  if (el("profil-kepsek")) el("profil-kepsek").value = profilSekolah?.kepala_sekolah || "";
-  if (el("profil-nip-kepsek")) el("profil-nip-kepsek").value = profilSekolah?.nip_kepsek || "";
-  if (el("profil-waka")) el("profil-waka").value = profilSekolah?.waka_kurikulum || "";
-  if (el("profil-nip-waka")) el("profil-nip-waka").value = profilSekolah?.nip_waka || "";
-  if (el("profil-kota")) el("profil-kota").value = profilSekolah?.kota || "";
-  if (el("profil-alamat")) el("profil-alamat").value = profilSekolah?.alamat || "";
-
-  setText("sidebar-school-name", profilSekolah?.nama_sekolah || "Portal Kang-Guru");
-  renderKopPreview();
-}
-
-function renderKopPreview() {
-  const box = el("kop-preview-box");
-  if (!box) return;
-  if (kopSuratBase64) {
-    box.innerHTML = `<img src="${kopSuratBase64}" alt="Kop Surat" class="max-h-36 mx-auto rounded" />`;
-  } else {
-    box.textContent = "Belum ada gambar kop surat";
-  }
-}
-
-function compressImageToDataURL(file, maxWidth = 1000, quality = 0.8) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const img = new Image();
-      img.onload = () => {
-        const scale = Math.min(1, maxWidth / img.width);
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL("image/jpeg", quality));
-      };
-      img.onerror = reject;
-      img.src = ev.target.result;
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-}
-
-async function handleUploadKopSurat(inputEl) {
-  const file = inputEl?.files?.[0];
+// =====================================================================
+// PENGATURAN: PROFIL & KOP SURAT GAMBAR
+// =====================================================================
+function handleKopImageUpload(input) {
+  const file = input.files?.[0];
   if (!file) return;
-  try {
-    kopSuratBase64 = await compressImageToDataURL(file, 1000, 0.82);
-    renderKopPreview();
-    showToast("Gambar kop surat siap. Klik Simpan Profil & Kop Surat.");
-  } catch {
-    showToast("Gagal memproses gambar kop surat.", "error");
-  }
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      const maxW = 1200;
+      const scale = img.width > maxW ? maxW / img.width : 1;
+      canvas.width = img.width * scale;
+      canvas.height = img.height * scale;
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+      document.getElementById("profil-kop-base64").value = dataUrl;
+      renderKopPreview(dataUrl);
+      showToast("Gambar kop surat siap disimpan.");
+    };
+    img.src = ev.target.result;
+  };
+  reader.readAsDataURL(file);
 }
 
-function hapusKopSurat() {
-  kopSuratBase64 = "";
-  renderKopPreview();
-  showToast("Gambar kop dikosongkan. Klik Simpan Profil untuk menerapkan.", "info");
+function renderKopPreview(dataUrl) {
+  const box = document.getElementById("profil-kop-preview");
+  box.innerHTML = dataUrl
+    ? `<img src="${dataUrl}" alt="Preview Kop Surat" class="w-full max-h-40 object-contain border border-slate-200 rounded-lg bg-white p-1" />`
+    : `<p class="text-xs text-slate-400">Belum ada gambar kop surat.</p>`;
 }
 
-el("profil-form")?.addEventListener("submit", async (e) => {
+function hapusKopGambar() {
+  document.getElementById("profil-kop-base64").value = "";
+  renderKopPreview("");
+}
+
+document.getElementById("profil-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!checkSupabaseKeyReady()) return;
-
   const payload = {
     user_id: currentUser.id,
-    nama_sekolah: el("profil-nama-sekolah").value.trim(),
-    nama_guru: el("profil-nama-guru").value.trim(),
-    nip_guru: el("profil-nip-guru").value.trim(),
-    kepala_sekolah: el("profil-kepsek").value.trim(),
-    nip_kepsek: el("profil-nip-kepsek").value.trim(),
-    waka_kurikulum: el("profil-waka").value.trim(),
-    nip_waka: el("profil-nip-waka").value.trim(),
-    kota: el("profil-kota").value.trim(),
-    alamat: el("profil-alamat").value.trim(),
-    kop_gambar: kopSuratBase64 || null,
+    nama_sekolah: document.getElementById("profil-nama-sekolah").value.trim(),
+    alamat_sekolah: document.getElementById("profil-alamat").value.trim(),
+    nip_guru: document.getElementById("profil-nip-guru").value.trim(),
+    nama_kepsek: document.getElementById("profil-nama-kepsek").value.trim(),
+    nip_kepsek: document.getElementById("profil-nip-kepsek").value.trim(),
+    kop_gambar: document.getElementById("profil-kop-base64").value || null,
+    updated_at: new Date().toISOString(),
   };
-
-  try {
-    let res;
-    if (profilSekolah?.id) {
-      res = await supabaseClient.from("profil_sekolah").update(payload).eq("id", profilSekolah.id).select().single();
-    } else {
-      res = await supabaseClient.from("profil_sekolah").insert([payload]).select().single();
-    }
-    if (res.error) throw res.error;
-    profilSekolah = res.data;
-    setText("sidebar-school-name", profilSekolah?.nama_sekolah || "Portal Kang-Guru");
-    showToast("Profil sekolah & kop surat disimpan!");
-  } catch (err) {
-    showToast(err.message, "error");
-  }
+  const { error } = await supabaseClient.from("profil_sekolah").upsert(payload, { onConflict: "user_id" });
+  if (error) return showToast(error.message, "error");
+  await fetchProfil();
+  showToast("Profil & Kop Surat berhasil disimpan!");
 });
 
-// =============================================================================
-// [HELPER KOP, TANDA TANGAN & EXPORT WORD (.DOC)]
-// =============================================================================
-function buildKopHTML() {
-  if (kopSuratBase64) {
-    return `<div style="margin-bottom:10px;text-align:center;"><img src="${kopSuratBase64}" style="width:100%;max-height:130px;object-fit:contain;" /></div>`;
-  }
-  if (profilSekolah?.nama_sekolah) {
-    return `<div style="text-align:center;border-bottom:2px solid #000;padding-bottom:6px;margin-bottom:10px;">
-      <strong style="font-size:13pt;text-transform:uppercase;">${escapeHTML(profilSekolah.nama_sekolah)}</strong>
-      ${profilSekolah.alamat ? `<div style="font-size:9pt;">${escapeHTML(profilSekolah.alamat)}</div>` : ""}
-    </div>`;
-  }
-  return "";
+// =====================================================================
+// EKSPOR WORD (.DOC) BER-KOP GAMBAR & SALIN TEKS
+// =====================================================================
+function copyContainerText(containerId) {
+  const txt = document.getElementById(containerId).innerText;
+  navigator.clipboard.writeText(txt).then(() => showToast("Teks disalin ke clipboard!"));
 }
 
-function buildSignatureHTML() {
-  const kota = profilSekolah?.kota || "............";
-  const tgl = new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" });
-  return `
-    <table style="width:100%;border:none;border-collapse:collapse;margin-top:24px;font-size:10pt;">
-      <tr>
-        <td style="border:none;width:50%;text-align:center;vertical-align:top;">
-          Mengetahui,<br>Kepala ${escapeHTML(profilSekolah?.nama_sekolah || "Sekolah")}<br><br><br><br>
-          <strong style="text-decoration:underline;">${escapeHTML(profilSekolah?.kepala_sekolah || "............................")}</strong><br>
-          NIP. ${escapeHTML(profilSekolah?.nip_kepsek || "............................")}
-        </td>
-        <td style="border:none;width:50%;text-align:center;vertical-align:top;">
-          ${escapeHTML(kota)}, ${escapeHTML(tgl)}<br>Guru Mata Pelajaran<br><br><br><br>
-          <strong style="text-decoration:underline;">${escapeHTML(profilSekolah?.nama_guru || currentUser?.user_metadata?.nama_lengkap || "............................")}</strong><br>
-          NIP. ${escapeHTML(profilSekolah?.nip_guru || "............................")}
-        </td>
-      </tr>
-    </table>`;
+function downloadDocWord(containerId, filePrefix, landscape = false) {
+  const html = document.getElementById(containerId).innerHTML;
+  exportHtmlAsWord(html, filePrefix, landscape);
 }
 
-function exportRawHTMLAsWord(innerHtml, filename = "Dokumen.doc", landscape = false) {
+function exportHtmlAsWord(bodyHtml, filePrefix, landscape = false) {
+  const kop = profilData?.kop_gambar
+    ? `<div style="text-align:center;margin-bottom:10px;"><img src="${profilData.kop_gambar}" style="width:100%;max-height:135px;object-fit:contain;" /></div>`
+    : profilData?.nama_sekolah
+    ? `<div style="text-align:center;border-bottom:2px solid #000;padding-bottom:6px;margin-bottom:12px;"><h2 style="margin:0;">${escapeHTML(profilData.nama_sekolah)}</h2><p style="margin:2px 0;font-size:10pt;">${escapeHTML(profilData.alamat_sekolah || "")}</p></div>`
+    : "";
+  const ttd = `<br/><br/><table style="width:100%;border:none;margin-top:24px;">
+    <tr>
+      <td style="border:none;width:50%;text-align:center;">Mengetahui,<br/>Kepala Sekolah<br/><br/><br/><br/><u><b>${escapeHTML(profilData?.nama_kepsek || "............................")}</b></u><br/>NIP. ${escapeHTML(profilData?.nip_kepsek || "-")}</td>
+      <td style="border:none;width:50%;text-align:center;">${escapeHTML(new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" }))}<br/>Guru Mata Pelajaran<br/><br/><br/><br/><u><b>${escapeHTML(currentUser?.user_metadata?.nama || currentUser?.email || "............................")}</b></u><br/>NIP. ${escapeHTML(profilData?.nip_guru || "-")}</td>
+    </tr>
+  </table>`;
   const pageRule = landscape
-    ? "@page { size: A4 landscape; margin: 1.2cm; }"
-    : "@page { size: A4 portrait; margin: 1.5cm; }";
-  const fullHtml = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
-    <head><meta charset='utf-8'><style>
-      ${pageRule}
-      body{font-family:'Times New Roman',serif;font-size:10.5pt;line-height:1.35;color:#000}
-      table{width:100%;border-collapse:collapse;margin:8px 0}
-      th,td{border:1px solid #000;padding:4px 6px;vertical-align:top;font-size:9pt}
-      th{background:#e2e8f0;font-weight:bold}
-    </style></head>
-    <body>${buildKopHTML()}${innerHtml}${buildSignatureHTML()}</body></html>`;
-  downloadTextFile(filename, "\ufeff" + fullHtml, "application/msword");
+    ? "@page Section1 { size: 29.7cm 21cm; mso-page-orientation: landscape; margin: 1.2cm; } div.Section1 { page: Section1; }"
+    : "@page Section1 { size: 21cm 29.7cm; margin: 1.8cm; } div.Section1 { page: Section1; }";
+
+  const fullDoc = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
+    <head><meta charset='utf-8'><title>${escapeHTML(filePrefix)}</title>
+    <style>${pageRule} body{font-family:Calibri,Arial,sans-serif;font-size:10.5pt;color:#000;} table{border-collapse:collapse;width:100%;margin:8px 0;} th,td{border:1px solid #444;padding:5px;vertical-align:top;font-size:9.5pt;} th{background:#e2e8f0;} h3{font-size:13pt;text-transform:uppercase;margin:10px 0 6px;} h4{font-size:11pt;margin:10px 0 4px;}</style></head>
+    <body><div class="Section1">${kop}${stripEmbeddedProsemJson(bodyHtml)}${ttd}</div></body></html>`;
+
+  const blob = new Blob(["\ufeff", fullDoc], { type: "application/msword" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${filePrefix.replace(/[^a-zA-Z0-9_-]/g, "_")}_${new Date().toISOString().slice(0, 10)}.doc`;
+  a.click();
 }
 
-function downloadWordFromElement(containerId, filename = "Dokumen.doc", landscape = false) {
-  const node = el(containerId);
-  if (!node) return showToast("Elemen dokumen tidak ditemukan.", "error");
-  const clone = node.cloneNode(true);
-  clone.querySelectorAll(".examview-hidden-raw, .no-print").forEach((n) => n.remove());
-  exportRawHTMLAsWord(clone.innerHTML, filename, landscape);
-}
-
-// =============================================================================
-// [BOOTSTRAP SAAT HALAMAN DIMUAT]
-// =============================================================================
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    closeModalMapel();
-    closeModalATP();
-    closeModalArsip();
-    toggleMobileSidebar(false);
-  }
-});
-
-document.addEventListener("DOMContentLoaded", async () => {
-  refreshIcons();
-  renderPengaturanMingguBulan();
-  renderChecklistKesiapanLK();
-
-  if (!supabaseClient) return;
-  if (SUPABASE_ANON_KEY.includes("TEMPEL_PUBLISHABLE_KEY")) {
-    showToast("Buka app.js baris ke-11 & tempel SUPABASE_ANON_KEY Anda sebelum login.", "warning");
-    return;
-  }
-
+// =====================================================================
+// AUTO-LOGIN SESSION CHECK
+// =====================================================================
+(async function boot() {
+  if (window.lucide) window.lucide.createIcons();
+  if (SUPABASE_ANON_KEY.includes("TEMPEL_SUPABASE")) return;
   try {
     const { data } = await supabaseClient.auth.getSession();
     if (data?.session?.user) {
-      await onUserSignedIn(data.session.user);
+      currentUser = data.session.user;
+      await initApp();
     }
   } catch (err) {
-    console.warn("Session check:", err.message);
+    console.warn("Session check:", err);
   }
-});
+})();
