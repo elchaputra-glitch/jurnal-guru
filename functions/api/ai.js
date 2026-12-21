@@ -1,40 +1,8 @@
-async function callGeminiWithFallback(apiKey, payload) {
-  const models = ["gemini-3.5-flash-lite", "gemini-3.5-flash"];
-  let lastError = "Server AI sedang sibuk.";
-
-  for (const model of models) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-
-      const data = await response.json();
-      if (response.ok) {
-        return data;
-      }
-
-      lastError = data.error?.message || lastError;
-      const isBusy =
-        response.status === 503 ||
-        response.status === 429 ||
-        /high demand|overloaded|unavailable|try again/i.test(lastError);
-
-      if (!isBusy) {
-        throw new Error(lastError);
-      }
-
-      await new Promise((r) => setTimeout(r, 1500));
-    }
-  }
-
-  throw new Error(
-    "Server Gemini AI sedang padat sementara. Silakan tunggu 1 menit lalu klik Proses ulang."
-  );
-}
+// =========================================================================
+// [API] CLOUDFLARE PAGES FUNCTION — /api/ai
+// Mendukung: RPE, ATP (7 Kolom JSON), PROTA & PROMES (Dinamis 4/5 Minggu),
+//            dan Dokumen Perangkat Ajar Lainnya (RPP, LKPD, Asesmen)
+// =========================================================================
 
 export async function onRequestPost(context) {
   try {
@@ -58,181 +26,175 @@ export async function onRequestPost(context) {
       jadwalTeks,
       kaldikTeks,
       referensiCP,
-      daftarATP,
-      cakupanProta,
+      atpItems,
+      konfigMinggu,
       topik,
       jumlahTP,
       detail,
     } = body;
 
-    // =========================================================================
-    // MODE 1: ANALISIS CP -> ATP (JSON TERSTRUKTUR 7 KOLOM)
-    // =========================================================================
-    if (jenis === "ATP") {
-      if (!referensiCP || !referensiCP.trim()) {
-        return new Response(
-          JSON.stringify({ error: "Dokumen CP untuk mata pelajaran ini masih kosong. Lengkapi dulu di Submenu 1." }),
-          { status: 400, headers: { "Content-Type": "application/json" } }
-        );
-      }
+    let prompt = "";
+    let isJsonOutput = false;
 
-      const targetJumlah = jumlahTP
-        ? `Buat tepat ${jumlahTP} Tujuan Pembelajaran (TP).`
-        : `Pecah seluruh ruang lingkup CP secara proporsional menjadi 6 sampai 10 Tujuan Pembelajaran (TP) yang menuntaskan 1 fase secara utuh (Semester Ganjil dan Genap).`;
-
-      const promptATP = `Anda adalah pakar kurikulum nasional Indonesia (Kepka BSKAP No. 046/H/KR/2025 & Panduan Pembelajaran dan Asesmen).
-Susun Alur Tujuan Pembelajaran (ATP) untuk:
-- Mata Pelajaran: ${mapel}
-- Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
-- Alokasi Waktu: ${jpPerMinggu || 2} JP per minggu
-- Tema Terapan / Fokus Konteks per Elemen: ${topik || "Sesuaikan konteks lingkungan & kehidupan peserta didik"}
-- Catatan Tambahan Guru: ${detail || "-"}
-
-TEKS CAPAIAN PEMBELAJARAN (CP):
-"""
-${referensiCP.slice(0, 12000)}
-"""
-
-ATURAN PENYUSUNAN ATP:
-1. ${targetJumlah}
-2. ATP bersifat SATU alur linier yang logis (dari sederhana ke kompleks), tuntas satu fase, dan tidak bercabang.
-3. Beri "kode_tp" berurutan (TP-01, TP-02, dst.).
-4. "tujuan_pembelajaran" wajib memuat 2 komponen utama: Kompetensi (kemampuan konkret + tahap berpikir Taksonomi SOLO: Unistructural, Multistructural, Relational, Extended Abstract) dan Lingkup Materi (konsep utama CP + tema terapan jurusan).
-5. Buat ringkas dan padat agar seluruh item lengkap:
-   - "elemen": Nama Elemen / Aspek CP.
-   - "capaian_pembelajaran": Kutipan inti CP pada elemen tersebut (maksimal 2 kalimat ringkas).
-   - "tujuan_pembelajaran": Rumusan lengkap TP.
-   - "topik_materi": Materi pokok & tema terapan kontekstualnya.
-   - "strategi_model": Model pembelajaran (misal: Project Based Learning, Problem Based Learning, Discovery Learning, Inquiry Learning).
-   - "metode_pembelajaran": Metode pembelajaran konkret (misal: Observasi, Eksperimen, Diskusi, Studi Kasus, Presentasi).
-   - "alokasi_jp": Angka kelipatan ${jpPerMinggu || 2}.
-   - "semester": "Ganjil" atau "Genap".
-
-Kembalikan array JSON berisi objek dengan properti: urutan, kode_tp, semester, elemen, capaian_pembelajaran, level_solo, tujuan_pembelajaran, topik_materi, strategi_model, metode_pembelajaran, alokasi_jp.`;
-
-      const data = await callGeminiWithFallback(apiKey, {
-        contents: [{ parts: [{ text: promptATP }] }],
-        generationConfig: {
-          temperature: 0.35,
-          maxOutputTokens: 8192,
-          responseMimeType: "application/json",
-        },
-      });
-
-      let rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
-      rawText = rawText.replace(/```json|```/gi, "").trim();
-
-      let parsed;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch (e) {
-        const firstBracket = rawText.indexOf("[");
-        const lastBracket = rawText.lastIndexOf("]");
-        if (firstBracket !== -1 && lastBracket !== -1) {
-          parsed = JSON.parse(rawText.slice(firstBracket, lastBracket + 1));
-        } else {
-          throw new Error("Respons AI tidak berbentuk JSON valid. Coba isi Target Jumlah TP dengan angka 6 atau 8 lalu klik Proses ulang.");
-        }
-      }
-
-      let items = [];
-      if (Array.isArray(parsed)) {
-        items = parsed;
-      } else if (parsed && typeof parsed === "object") {
-        const foundArray = Object.values(parsed).find((val) => Array.isArray(val));
-        if (foundArray) items = foundArray;
-      }
-
-      if (!items.length) {
-        throw new Error("AI tidak menemukan butir TP dari teks CP. Pastikan teks CP di Submenu 1 sudah terisi lengkap.");
-      }
-
-      return new Response(JSON.stringify({ items }), {
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    // =========================================================================
-    // MODE 2: GENERATOR DOKUMEN HTML (RPE, PROTA_PROMES, RPP, LKPD, ASESMEN)
-    // =========================================================================
-    let instruksiKhusus = "";
-
+    // ---------------------------------------------------------------------
+    // [PROMPT 1] GENERATOR RPE (Rincian Pekan Efektif)
+    // ---------------------------------------------------------------------
     if (jenis === "RPE") {
-      instruksiKhusus = `
-Buatkan dokumen resmi **RINCIAN PEKAN EFEKTIF (RPE)** dengan spesifikasi:
+      prompt = `Anda adalah asisten administrasi guru profesional di Indonesia (Kurikulum Nasional / Pembelajaran Mendalam).
+Buatkan dokumen resmi RINCIAN PEKAN EFEKTIF (RPE):
 - Mata Pelajaran: ${mapel}
 - Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
 - Tahun Ajaran / Semester: ${tahunAjaran || "2026/2027"} / Semester ${semester || "Ganjil"}
 - Alokasi Waktu: ${jpPerMinggu || 2} JP per minggu
 - Jadwal Mengajar Guru: ${jadwalTeks || "Sesuai jadwal reguler"}
-- Referensi Kalender Pendidikan (Kaldik): ${kaldikTeks || "Gunakan kalender pendidikan standar Kemendikdasmen semester berjalan"}
-- Catatan Tambahan Guru: ${detail || "-"}
+- Referensi Kaldik: ${kaldikTeks || "Gunakan kalender pendidikan standar Kemendikdasmen semester berjalan"}
+- Catatan Guru: ${detail || "-"}
 
-SUSUNAN WAJIB DOKUMEN RPE (DALAM TABEL HTML RAPI):
-1. **Identitas Mata Pelajaran** (Mapel, Fase/Kelas, Semester, Tahun Ajaran, Jumlah JP/Minggu).
-2. **Tabel I: Perhitungan Jumlah Pekan dalam Satu Semester** (Kolom: No, Nama Bulan, Jumlah Pekan, Pekan Tidak Efektif, Pekan Efektif, Keterangan). Hitung totalnya secara akurat.
-3. **Tabel II: Rincian Pekan Tidak Efektif** (Kolom: No, Bulan, Kegiatan / Libur / Ujian / MPLS / Asesmen, Jumlah Pekan).
-4. **Tabel III: Perhitungan Jam Pelajaran (JP) Efektif**:
-   - Jumlah Pekan Efektif = ... pekan
-   - Jumlah Jam Pelajaran Efektif = (Jumlah Pekan Efektif × ${jpPerMinggu || 2} JP) = ... JP
-   - Cadangan / Remedial / Pengayaan = ... JP
-   - Jam Efektif untuk Materi Pokok = ... JP
-5. **Distribusi Alokasi Waktu Materi Berdasarkan CP**:
-${referensiCP ? referensiCP.slice(0, 10000) : "Sesuaikan dengan ruang lingkup materi umum."}`;
-    } else if (jenis === "PROTA_PROMES") {
-      instruksiKhusus = `
-Buatkan dokumen resmi **PROGRAM TAHUNAN (PROTA) DAN PROGRAM SEMESTER (PROMES)** dengan spesifikasi:
+SUSUNAN WAJIB (HTML BERSIH):
+1. Identitas Mata Pelajaran (Mapel, Fase/Kelas, Semester, Tahun Ajaran, JP/Minggu).
+2. Tabel I: Perhitungan Jumlah Pekan (No, Bulan, Jumlah Pekan, Pekan Tidak Efektif, Pekan Efektif, Keterangan).
+3. Tabel II: Rincian Pekan Tidak Efektif (No, Bulan, Kegiatan/Libur/MPLS/STS/SAS, Jumlah Pekan).
+4. Tabel III: Perhitungan JP Efektif (Pekan Efektif x ${jpPerMinggu || 2} JP, Cadangan, JP Efektif Materi Pokok).
+5. Distribusi Alokasi Waktu Materi Berdasarkan CP:
+${referensiCP ? referensiCP.slice(0, 10000) : "Sesuaikan dengan ruang lingkup materi umum."}
+
+Tulis langsung HTML bersih (<h3>, <p>, <table>, <thead>, <tbody>, <tr>, <th>, <td>) tanpa markdown \`\`\`html dan tanpa kop surat.`;
+    }
+
+    // ---------------------------------------------------------------------
+    // [PROMPT 2] GENERATOR ATP (Alur Tujuan Pembelajaran — Output JSON)
+    // ---------------------------------------------------------------------
+    else if (jenis === "ATP") {
+      isJsonOutput = true;
+      prompt = `Anda adalah pakar kurikulum SMK/SMA/SMP Indonesia.
+Analisis teks Capaian Pembelajaran (CP) berikut menjadi daftar Tujuan Pembelajaran (TP) yang terstruktur menggunakan Taksonomi SOLO (Unistructural, Multistructural, Relational, Extended Abstract).
+- Mata Pelajaran: ${mapel}
+- Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
+- JP per Minggu: ${jpPerMinggu || 2}
+- Topik / Tema Terapan Jurusan: ${topik || "-"}
+- Target Jumlah TP: ${jumlahTP || "6 sampai 10 TP"}
+- Catatan Tambahan: ${detail || "-"}
+
+TEKS CP:
+"""
+${(referensiCP || "").slice(0, 20000)}
+"""
+
+KEMBALIKAN HANYA JSON VALID dengan struktur persis seperti ini (tanpa teks pengantar atau markdown):
+{
+  "items": [
+    {
+      "kode_tp": "TP-01",
+      "semester": "Ganjil",
+      "elemen": "Nama Elemen",
+      "capaian_pembelajaran": "Ringkasan CP elemen terkait",
+      "level_solo": "Unistructural",
+      "tujuan_pembelajaran": "Rumusan TP lengkap",
+      "topik_materi": "Topik / Tema Terapan",
+      "strategi_model": "Project Based Learning (PjBL)",
+      "metode_pembelajaran": "Diskusi, Observasi, Praktik",
+      "alokasi_jp": 4
+    }
+  ]
+}`;
+    }
+
+    // ---------------------------------------------------------------------
+    // [PROMPT 3] GENERATOR PROTA & PROMES (Dinamis 4/5 Minggu per Bulan)
+    // ---------------------------------------------------------------------
+    else if (jenis === "PROTA_PROMES") {
+      const daftarAtpText = (atpItems || [])
+        .map(
+          (x, i) =>
+            `${i + 1}. [${x.kode_tp || "TP-" + (i + 1)}] (${x.semester}, ${x.alokasi_jp} JP) | Elemen: ${x.elemen} | Materi: ${x.topik_materi} | TP: ${x.tujuan_pembelajaran}`
+        )
+        .join("\n");
+
+      const aturanMinggu = konfigMinggu
+        ? Object.entries(konfigMinggu)
+            .map(([bulan, jml]) => `- ${bulan}: ${jml} minggu (tampilkan kolom 1 s.d. ${jml})`)
+            .join("\n")
+        : "Gunakan 4 atau 5 minggu sesuai kalender bulan berjalan.";
+
+      prompt = `Anda adalah asisten kurikulum guru profesional di Indonesia.
+Buatkan dokumen resmi **PROGRAM TAHUNAN (PROTA) & PROGRAM SEMESTER (PROMES)** yang saling terhubung:
 - Mata Pelajaran: ${mapel}
 - Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
 - Tahun Ajaran: ${tahunAjaran || "2026/2027"}
 - Alokasi Waktu: ${jpPerMinggu || 2} JP per minggu
-- Cakupan Dokumen Diminta: ${cakupanProta || "Prota + Promes Semester Ganjil & Genap"}
-- Referensi Kalender Pendidikan (Kaldik): ${kaldikTeks || "Gunakan kalender pendidikan standar Kemendikdasmen"}
+- Fokus Semester Promes: ${semester || "Ganjil & Genap"}
+- Jadwal Guru: ${jadwalTeks || "Sesuai jadwal reguler"}
+- Referensi Kaldik / Pekan Tidak Efektif: ${kaldikTeks || "Tandai MPLS (Juli M1-M2), STS, SAS/SAT, dan Libur Semester"}
 - Catatan Tambahan Guru: ${detail || "-"}
 
-DAFTAR TUJUAN PEMBELAJARAN (TP) DARI ATP YANG WAJIB DIPETAKAN:
-"""
-${daftarATP || "Turunkan dari CP berikut: " + (referensiCP || "").slice(0, 8000)}
-"""
+ATURAN KHUSUS JUMLAH MINGGU PER BULAN (WAJIB DIPATUHI PADA KOLOM TABEL PROMES):
+${aturanMinggu}
 
-ATURAN PENYUSUNAN TABEL HTML PROTA & PROMES (SANGAT PENTING):
-1. **Bagian I: PROGRAM TAHUNAN (PROTA)**
-   - Buat tabel identitas singkat (Mapel, Fase/Kelas, Tahun Ajaran, JP/Minggu).
-   - Buat tabel Prota dengan kolom: No, Semester, Elemen, Kode & Tujuan Pembelajaran (TP), Lingkup Materi, Alokasi Waktu (JP). Hitung baris Total JP Semester Ganjil, Total JP Semester Genap, dan Total JP 1 Tahun.
-2. **Bagian II: PROGRAM SEMESTER (PROMES) — MATRIKS MINGGUAN**
-   - Buat tabel matriks horizontal untuk **Semester Ganjil (Juli – Desember)** dan **Semester Genap (Januari – Juni)** sesuai cakupan diminta.
-   - Struktur kolom tabel matriks Promes:
-     * Baris Header 1: No (rowspan=2), Kode & Tujuan Pembelajaran / Materi (rowspan=2), Jml JP (rowspan=2), lalu 6 nama bulan (masing-masing colspan=5 untuk Pekan 1–5).
-     * Baris Header 2: angka 1, 2, 3, 4, 5 di bawah masing-masing bulan.
-   - Distribusikan angka JP (misal: ${jpPerMinggu || 2}) secara berurutan pada pekan-pekan efektif sesuai total alokasi JP setiap TP.
-   - Untuk pekan tidak efektif (MPLS, STS, SAS/SAT, Libur Semester, Libur Hari Besar), beri style latar berwarna pada sel tersebut (misal: style="background-color:#fee2e2;text-align:center;font-weight:bold;") dan tulis kode singkatnya (MPLS / STS / SAS / LS / LHB), lalu sertakan daftar keterangan singkatan di bawah tabel.`;
-    } else {
-      instruksiKhusus = `
-Buatkan dokumen "${jenis}" dengan rincian:
-- Mata Pelajaran: ${mapel}
-- Kelas / Fase: ${kelas || ""} ${fase || ""}
-- Topik / Materi Pokok: ${topik || "-"}
-- Catatan Tambahan: ${detail || "Sesuaikan dengan standar kurikulum terbaru"}
-${referensiCP ? `\nWAJIB MENGACU PADA CP BERIKUT:\n"""\n${referensiCP.slice(0, 15000)}\n"""` : ""}`;
+DAFTAR ATP & TUJUAN PEMBELAJARAN (WAJIB DIGUNAKAN SEMUA):
+${daftarAtpText || "Belum ada ATP, buat estimasi berdasarkan CP."}
+
+SUSUNAN WAJIB DOKUMEN (HTML BERSIH):
+1. Judul: <h3>PROGRAM TAHUNAN (PROTA)</h3> beserta identitas singkat mapel, kelas, fase, dan tahun ajaran.
+2. Tabel Prota dengan kolom: No, Semester, Kode TP, Elemen, Tujuan Pembelajaran (TP), Materi Pokok, Alokasi Waktu (JP). Akhiri dengan baris **Total JP** per semester dan 1 tahun.
+3. Judul: <h3>PROGRAM SEMESTER (PROMES) — ${semester || "GANJIL & GENAP"}</h3>
+4. Buat tabel matriks horizontal Promes untuk masing-masing semester:
+   - Header baris 1 menggunakan \`colspan\` sesuai **jumlah minggu aktual** setiap bulan di atas (contoh: \`<th colspan="4">Agustus</th>\` atau \`<th colspan="5">Juli</th>\`).
+   - Header baris 2 menampilkan nomor minggu **persis** sesuai jumlah minggu bulan tersebut (misal hanya \`1, 2, 3, 4\` untuk bulan 4 minggu, atau \`1, 2, 3, 4, 5\` untuk bulan 5 minggu).
+   - Isi sel minggu dengan angka JP saat TP diajarkan, atau blok warna CSS (\`style="background:#fee2e2;color:#991b1b;font-weight:bold;text-align:center;"\`) berisi label singkat seperti **MPLS**, **STS**, **SAS**, atau **LIB** untuk pekan tidak efektif.
+5. Jangan gunakan markdown \`\`\`html dan jangan membuat kop surat di paling atas.`;
     }
 
-    const prompt = `Anda adalah asisten administrasi dan kurikulum guru profesional di Indonesia (Kurikulum Nasional / Pembelajaran Mendalam).
-${instruksiKhusus}
+    // ---------------------------------------------------------------------
+    // [PROMPT 4] DOKUMEN UMUM LAINNYA (RPP, LKPD, Asesmen)
+    // ---------------------------------------------------------------------
+    else {
+      prompt = `Anda adalah asisten administrasi guru profesional di Indonesia (Kurikulum Nasional / Pembelajaran Mendalam / 8 Dimensi Profil Lulusan).
+Buatkan dokumen "${jenis}" untuk:
+- Mata Pelajaran: ${mapel}
+- Kelas / Fase: ${kelas || ""} ${fase || ""}
+- Topik / Materi: ${topik || "-"}
+- Catatan Tambahan: ${detail || "-"}
+${referensiCP ? `\nREFERENSI CP:\n"""\n${referensiCP.slice(0, 15000)}\n"""` : ""}
+Tulis langsung dalam HTML bersih tanpa markdown \`\`\`html dan tanpa kop surat.`;
+    }
 
-ATURAN FORMAT OUTPUT (SANGAT PENTING):
-1. Tulis langsung isi dokumen dalam format HTML bersih menggunakan tag <h3>, <h4>, <p>, <ul>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>.
-2. JANGAN gunakan tanda markdown seperti \`\`\`html atau ** atau #.
-3. Jangan membuat Kop Surat di bagian paling atas karena Kop Surat Gambar akan dipasang otomatis oleh sistem saat dicetak/diunduh ke Word. Mulai langsung dari judul dokumen.`;
+    // Jalur Pemanggilan Gemini API (Primary: gemini-3.5-flash-lite, Fallback: gemini-3.5-flash)
+    const callGemini = async (modelName) => {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: isJsonOutput
+              ? { responseMimeType: "application/json", temperature: 0.4 }
+              : { temperature: 0.5 },
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error?.message || `Error ${modelName}`);
+      return data.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    };
 
-    const data = await callGeminiWithFallback(apiKey, {
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { maxOutputTokens: 8192 },
-    });
+    let rawText = "";
+    try {
+      rawText = await callGemini("gemini-3.5-flash-lite");
+    } catch (_err) {
+      rawText = await callGemini("gemini-3.5-flash");
+    }
 
-    let htmlResult = data.candidates?.[0]?.content?.parts?.[0]?.text || "<p>Tidak ada hasil.</p>";
-    htmlResult = htmlResult.replace(/```html|```/gi, "").trim();
+    if (isJsonOutput) {
+      const cleaned = rawText.replace(/```json|```/gi, "").trim();
+      const parsed = JSON.parse(cleaned);
+      return new Response(JSON.stringify(parsed), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
 
-    return new Response(JSON.stringify({ result: htmlResult }), {
+    const cleanHtml = rawText.replace(/```html|```/gi, "").trim();
+    return new Response(JSON.stringify({ result: cleanHtml }), {
       headers: { "Content-Type": "application/json" },
     });
   } catch (err) {
