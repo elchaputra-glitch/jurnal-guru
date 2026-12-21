@@ -682,6 +682,16 @@ document.getElementById("rpe-form").addEventListener("submit", async (e) => {
 // =========================================================================
 // [MENU 5] TAHAP 5 — PROTA & PROMES 1 TAHUN (ENGINE DETERMINISTIK PRESISI)
 // =========================================================================
+const jpPerMingguAktif = ambilJPPerMingguGuru(mapelTerpilih, jadwalMapelTerpilih);
+const kapasitasKBM = jumlahPekanEfektif * jpPerMingguAktif;
+const hasilFit = paskanAlokasiTPKeKapasitas(daftarTPSemester, kapasitasKBM, jpPerMingguAktif);
+
+if (hasilFit.error) {
+  alert(hasilFit.error);
+  return;
+}
+// Render baris matriks memakai hasilFit.tpAktif (tampilkan tp.catatan_penyesuaian sebagai badge kecil)
+// Jika hasilFit.tpDikeluarkan.length > 0, tampilkan kotak info daftar TP yang dikurangi/digeser ke semester berikut
 /**
  * Mengambil JP per minggu aktif murni dari input pengajar
  * (prioritas: total jadwal_guru untuk mapel tsb -> kolom jp_per_minggu di mata_pelajaran).
