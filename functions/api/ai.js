@@ -184,9 +184,58 @@ KEMBALIKAN HANYA JSON VALID dengan struktur tepat seperti berikut (semua 12 bula
       prompt = `Anda adalah asisten administrasi guru profesional di Indonesia (Kurikulum Nasional / Pembelajaran Mendalam / 8 Dimensi Profil Lulusan Permendikdasmen).
 Buatkan dokumen "${jenis}" yang lengkap, rapi, dan siap cetak untuk:
 - Mata Pelajaran: ${mapel}
-- Kelas / Fase: ${kelas \vert{}\vert{} "-"} ${fase || ""}
+- Kelas / Fase: ${kelas || "-"} ${fase || ""}
 - Topik / Materi: ${topik || "-"}
 - Catatan / Alokasi JP / Format Tambahan: ${detail || "-"}
 ${atpRingkas ? `\nREFERENSI TP/ATP TERKAIT:\n${atpRingkas}\n` : ""}
 ${referensiCP ? `\nREFERENSI CP:\n"""\n${referensiCP.slice(0, 12000)}\n"""` : ""}
-Jika membuat Modul Ajar / RPP, wajib cantumkan 8 Dimensi Profil Lulusan (Keimanan & Ketakwaan, Kewargaan, Penalaran Kritis, Kreativitas, Kolaborasi, Kemandirian, Kesehatan, Komunikasi) dan prinsip Pembelajaran Mendalam (Berkesadaran, Bermakna
+Jika membuat Modul Ajar / RPP, wajib cantumkan 8 Dimensi Profil Lulusan (Keimanan & Ketakwaan, Kewargaan, Penalaran Kritis, Kreativitas, Kolaborasi, Kemandirian, Kesehatan, Komunikasi) dan prinsip Pembelajaran Mendalam (Berkesadaran, Bermakna, Menggembirakan) serta pengalaman belajar (Memahami, Mengaplikasi, Merefleksi).
+Tulis langsung dalam HTML bersih (<h3>, <h4>, <p>, <ul>, <ol>, <table>) tanpa markdown \`\`\`html dan tanpa kop surat.`;
+    }
+
+    // Pemanggilan Gemini API (Primary: gemini-3.5-flash-lite, Fallback: gemini-3.5-flash)
+    const callGemini = async (modelName) => {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: isJsonOutput
+              ? { responseMimeType: "application/json", temperature: 0.35 }
+              : { temperature: 0.45 },
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error?.message || `Error ${modelName}`);
+      return data.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    };
+
+    let rawText = "";
+    try {
+      rawText = await callGemini("gemini-3.5-flash-lite");
+    } catch (_err) {
+      rawText = await callGemini("gemini-3.5-flash");
+    }
+
+    if (isJsonOutput) {
+      const cleaned = rawText.replace(/```json|```/gi, "").trim();
+      const parsed = JSON.parse(cleaned);
+      return new Response(JSON.stringify(parsed), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const cleanHtml = rawText.replace(/```html|```/gi, "").trim();
+    return new Response(JSON.stringify({ result: cleanHtml }), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch (err) {
+    return new Response(JSON.stringify({ error: err.message }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+}
