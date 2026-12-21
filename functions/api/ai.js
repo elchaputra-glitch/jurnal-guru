@@ -1,25 +1,5 @@
 // =========================================================================
-// FILE: functions/api/ai.js  (Cloudflare Pages Function)
-// Kotak Digital Pak El — Backend AI (Gemini) versi ANTI "HIGH DEMAND"
-//
-// PERBAIKAN UTAMA:
-// 1. Retry otomatis + jeda (backoff) + pindah model otomatis saat Gemini
-//    "high demand / overloaded / 429 / 5xx / timeout".
-// 2. Model yang tidak tersedia (404) otomatis dilewati.
-// 3. Jika JSON AI terpotong / rusak, otomatis dicoba ulang.
-// 4. Field dari app.js (namaGuru, sekolah, totalJpTp, jumlahPertemuan,
-//    tujuanPembelajaran, daftarTP, dst.) sekarang BENAR-BENAR dipakai.
-// 5. Prota/Promes: panggilan AI untuk kalender hanya jika ada Kaldik,
-//    dan jika gagal otomatis memakai kalender standar (tidak error).
-// 6. Mengembalikan prosemMap + modelUsed agar sinkron Prosem -> RPP jalan.
-// 7. Menit pada Pengalaman Belajar otomatis dinormalkan = JP x menit/JP.
-//
-// Opsional: tambah variabel lingkungan GEMINI_MODELS (pisah koma) di
-// Cloudflare untuk mengatur urutan model sendiri.
-// =========================================================================
-
-// =========================================================================
-// HELPER UMUM
+// HELPER KEAMANAN, JSON PARSER & FALLBACK GEMINI (GRATIS)
 // =========================================================================
 function esc(val) {
   return String(val ?? "")
@@ -29,18 +9,9 @@ function esc(val) {
     .replace(/"/g, "&quot;");
 }
 
-function jsonResponse(obj, status = 200) {
-  return new Response(JSON.stringify(obj), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
 function formatText(val, fallback = "-") {
   if (Array.isArray(val)) {
-    const clean = val
-      .map((x) => esc(typeof x === "object" ? JSON.stringify(x) : String(x || "").trim()))
-      .filter(Boolean);
+    const clean = val.map((x) => esc(String(x || "").trim())).filter(Boolean);
     return clean.length ? clean.join("<br>") : fallback;
   }
   const txt = String(val ?? "").trim();
@@ -57,17 +28,7 @@ function formatMenit(val) {
 function toList(val) {
   if (Array.isArray(val)) {
     return val
-      .map((x) => {
-        if (x && typeof x === "object") {
-          const no = x.pertemuan ?? x.ke ?? "";
-          const jp = x.jp ? ` (${x.jp} JP)` : "";
-          const fokus = x.fokus || x.topik || "";
-          const keg = x.kegiatan || x.kegiatan_singkat || x.ringkasan || "";
-          return `Pertemuan ${no}${jp}: ${fokus}${keg ? " — " + keg : ""}`.trim();
-        }
-        return String(x ?? "");
-      })
-      .map((x) => x.replace(/^\d+[.)]\s*/, "").replace(/^[-•]\s*/, "").trim())
+      .map((x) => String(x ?? "").replace(/^\d+[.)]\s*/, "").replace(/^[-•]\s*/, "").trim())
       .filter(Boolean);
   }
   if (typeof val === "string") {
@@ -95,13 +56,6 @@ function renderCheckbox(selectedNormalized, keyword, label) {
   return `<span style="font-size:13px;">${box}</span> ${checked ? `<strong>${label}</strong>` : label}`;
 }
 
-function normalizeKode(kode, idx = 0) {
-  const s = String(kode || "").trim().toUpperCase();
-  const m = s.match(/TP[-_\s]*0*(\d+)/i);
-  if (m) return `TP-${String(Number(m[1])).padStart(2, "0")}`;
-  return s || `TP-${String(idx + 1).padStart(2, "0")}`;
-}
-
 function extractJson(raw, openChar = "{", closeChar = "}") {
   const cleaned = String(raw || "").replace(/```json|```/gi, "").trim();
   try {
@@ -110,174 +64,90 @@ function extractJson(raw, openChar = "{", closeChar = "}") {
     const start = cleaned.indexOf(openChar);
     const end = cleaned.lastIndexOf(closeChar);
     if (start === -1 || end === -1 || end < start) {
-      throw new Error("Respons AI belum terbaca sebagai format terstruktur.");
+      throw new Error("Respons AI belum terbaca sebagai format terstruktur. Silakan coba proses ulang.");
     }
     return JSON.parse(cleaned.slice(start, end + 1));
   }
 }
 
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// =========================================================================
-// GEMINI: RETRY + BACKOFF + FALLBACK MODEL
-// =========================================================================
-const DEFAULT_MODELS = [
-  "gemini-3.5-flash-lite",
-  "gemini-3.5-flash",
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-2.0-flash",
-];
-
-/**
- * Memanggil Gemini dengan ketahanan tinggi.
- * parseFn (opsional): fungsi (text) => hasil. Jika melempar error (mis. JSON
- * terpotong), percobaan diulang otomatis (model/attempt berikutnya).
- * Return: { text, parsed, model }
- */
-async function callGemini(env, payload, parseFn = null) {
-  const apiKey = env.GEMINI_API_KEY;
-  const models = env.GEMINI_MODELS
-    ? String(env.GEMINI_MODELS).split(",").map((s) => s.trim()).filter(Boolean)
-    : DEFAULT_MODELS;
-
-  const deadline = Date.now() + 85000; // batas total agar tidak kena timeout Cloudflare
+async function callGeminiWithFallback(apiKey, payload, maxRetriesPerModel = 2) {
+  const models = [
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+  ];
   let lastError = "Gagal menghubungi layanan Gemini AI.";
-  let sawOverload = false;
 
-  outer: for (const model of models) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const remaining = deadline - Date.now();
-      if (remaining < 6000) break outer;
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
-      const body = JSON.parse(JSON.stringify(payload));
-      // Matikan "thinking" pada 2.5-flash agar cepat & hemat token JSON
-      if (/^gemini-2\.5-flash/.test(model)) {
-        body.generationConfig = body.generationConfig || {};
-        body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
-      }
-
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), Math.min(50000, remaining - 1000));
-
-      let response, rawBody;
+    for (let attempt = 0; attempt <= maxRetriesPerModel; attempt++) {
       try {
-        response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-            body: JSON.stringify(body),
-            signal: controller.signal,
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+
+        let data = {};
+        try {
+          data = await response.json();
+        } catch {
+          data = {};
+        }
+
+        if (response.ok) {
+          const candidate = data.candidates?.[0];
+          const text = candidate?.content?.parts?.[0]?.text;
+          if (text && String(text).trim()) {
+            return { data, modelUsed: model };
           }
-        );
-        rawBody = await response.text();
-      } catch (err) {
-        clearTimeout(timer);
-        sawOverload = true;
-        lastError = err?.name === "AbortError" ? `Model ${model} terlalu lama merespons.` : String(err?.message || err);
-        await sleep(1200 + Math.random() * 800);
-        continue;
-      }
-      clearTimeout(timer);
+          lastError = `Respons kosong dari model ${model} (finishReason: ${candidate?.finishReason || "unknown"}).`;
+        } else {
+          lastError = data.error?.message || `HTTP ${response.status} pada model ${model}`;
+        }
 
-      let data = {};
-      try {
-        data = JSON.parse(rawBody);
-      } catch (_) {
-        data = {};
-      }
+        const isTransient =
+          [408, 429, 500, 502, 503, 504].includes(response.status) ||
+          /high demand|overloaded|unavailable|quota|resource_exhausted|empty/i.test(lastError);
 
-      if (response.ok) {
-        const cand = data.candidates?.[0];
-        const text = (cand?.content?.parts || [])
-          .filter((p) => !p.thought)
-          .map((p) => p.text || "")
-          .join("")
-          .trim();
+        if (!isTransient) {
+          throw new Error(lastError);
+        }
 
-        if (!text) {
-          lastError = data.promptFeedback?.blockReason
-            ? `Permintaan diblokir oleh filter AI (${data.promptFeedback.blockReason}).`
-            : "AI mengembalikan respons kosong.";
-          await sleep(800);
+        if (attempt < maxRetriesPerModel) {
+          const jitter = Math.floor(Math.random() * 600);
+          await sleep(1500 * (attempt + 1) + jitter);
           continue;
         }
-
-        if (parseFn) {
-          try {
-            const parsed = parseFn(text);
-            return { text, parsed, model };
-          } catch (err) {
-            lastError =
-              cand?.finishReason === "MAX_TOKENS"
-                ? "Jawaban AI terpotong karena terlalu panjang."
-                : err.message || "Format JSON AI tidak valid.";
-            await sleep(600);
-            continue; // coba lagi
-          }
+        break;
+      } catch (err) {
+        lastError = err?.message || String(err);
+        if (/api key|permission|invalid argument|not found/i.test(lastError)) {
+          throw new Error(lastError);
         }
-        return { text, parsed: null, model };
-      }
-
-      // ---- Respons error dari Gemini ----
-      const msg = data?.error?.message || `HTTP ${response.status}`;
-      lastError = msg;
-      const status = response.status;
-
-      if (status === 401 || status === 403 || (status === 400 && /api key/i.test(msg))) {
-        throw new Error("GEMINI_API_KEY tidak valid / ditolak. Periksa kembali di pengaturan Cloudflare Pages.");
-      }
-      if (status === 404 || /not found|not supported/i.test(msg)) {
-        break; // model tidak ada -> langsung model berikutnya
-      }
-      const transient =
-        [429, 500, 502, 503, 504].includes(status) || /high demand|overloaded|unavailable|quota|try again/i.test(msg);
-      if (transient) {
-        sawOverload = true;
-        if (attempt === 0) {
-          await sleep(1500 + Math.random() * 1000);
-          continue; // coba lagi model yang sama sekali lagi
+        if (attempt < maxRetriesPerModel) {
+          const jitter = Math.floor(Math.random() * 600);
+          await sleep(1500 * (attempt + 1) + jitter);
+          continue;
         }
-        break; // lanjut model berikutnya
+        break;
       }
-      // Error 400 lain (mis. parameter tidak didukung model ini) -> model berikutnya
-      break;
     }
   }
 
-  if (sawOverload) {
-    throw new Error(
-      "Server Gemini sedang penuh (high demand). Sistem sudah mencoba beberapa model otomatis. Mohon tunggu 1–2 menit lalu klik Generate lagi."
-    );
-  }
-  throw new Error(lastError);
+  throw new Error(
+    `Server AI sedang padat (${lastError}). Coba lagi dalam 30–60 detik atau pecah jumlah TP/pertemuan.`
+  );
 }
 
 // =========================================================================
 // TEMPLATE TERKUNCI 1: PPM / RPP / MODUL AJAR (FORMAT M5.LK2)
 // =========================================================================
-function normalizeMinutes(pb, target) {
-  target = Math.round(Number(target) || 0);
-  if (target <= 0 || !pb) return;
-  pb.awal = pb.awal || {};
-  pb.inti = pb.inti || {};
-  pb.inti.memahami = pb.inti.memahami || {};
-  pb.inti.mengaplikasi = pb.inti.mengaplikasi || {};
-  pb.inti.merefleksi = pb.inti.merefleksi || {};
-  pb.penutup = pb.penutup || {};
-  const refs = [pb.awal, pb.inti.memahami, pb.inti.mengaplikasi, pb.inti.merefleksi, pb.penutup];
-  let raw = refs.map((r) => Number(String(r.menit ?? "").replace(/[^\d]/g, "")) || 0);
-  if (raw.some((v) => v <= 0)) raw = [0.1, 0.25, 0.35, 0.2, 0.1].map((w) => w * target);
-  const sum = raw.reduce((a, b) => a + b, 0);
-  const scaled = raw.map((v) => Math.max(1, Math.round((v * target) / sum)));
-  scaled[2] += target - scaled.reduce((a, b) => a + b, 0);
-  if (scaled[2] < 1) scaled[2] = 1;
-  refs.forEach((r, i) => { r.menit = scaled[i]; });
-}
-
 function renderPPMTemplate(data, meta) {
   const id = data?.identitas || {};
   const ident = data?.identifikasi || {};
@@ -298,7 +168,7 @@ function renderPPMTemplate(data, meta) {
     "....................................";
 
   const satuanPendidikan = meta.satuanPendidikan || "";
-  const labelKepala = satuanPendidikan ? `Kepala ${esc(satuanPendidikan)}` : "Kepala Sekolah";
+  const labelKepala = satuanPendidikan ? `Kepala ${esc(satuanPendidikan)}` : "Kepala SMK ……";
   const tahunSkrg = new Date().getFullYear();
   const tanggalTtd = meta.kotaTanggal || `..............., ....................... ${tahunSkrg}`;
 
@@ -327,23 +197,6 @@ function renderPPMTemplate(data, meta) {
             skor_1: "Kurang (1): Belum menunjukkan pemahaman konsep dasar dan memerlukan pendampingan intensif.",
           },
         ];
-
-  const rencanaItems = toList(data?.rencana_pertemuan);
-  const rencanaBlock = rencanaItems.length
-    ? `
-  <table style="${tblStyle}">
-    <colgroup>
-      <col style="width:18%;" />
-      <col style="width:82%;" />
-    </colgroup>
-    <tbody>
-      <tr>
-        <td style="${tdLabel}">Rencana Tiap Pertemuan</td>
-        <td style="${tdBase}">${renderOrderedList(rencanaItems)}</td>
-      </tr>
-    </tbody>
-  </table>`
-    : "";
 
   return `
 <div class="ppm-locked-doc" style="font-family:Arial,sans-serif; color:#000;">
@@ -477,7 +330,6 @@ function renderPPMTemplate(data, meta) {
       </tr>
     </tbody>
   </table>
-  ${rencanaBlock}
 
   <table style="${tblStyle}">
     <colgroup>
@@ -626,7 +478,7 @@ function renderPPMTemplate(data, meta) {
 }
 
 // =========================================================================
-// TEMPLATE TERKUNCI 2: PROTA & PROMES
+// TEMPLATE TERKUNCI 2: PROTA & PROMES (SESUAI FORMAT FIX LAMA)
 // =========================================================================
 const DEFAULT_MONTHS_GANJIL = [
   { nama: "Juli", jumlah_pekan: 4, pekan_tidak_efektif: [1, 2, 3], keterangan: "Libur Kenaikan Kelas & MPLS" },
@@ -648,7 +500,11 @@ const DEFAULT_MONTHS_GENAP = [
 
 function parseDaftarATP(daftarATPText, defaultJp) {
   if (!daftarATPText || typeof daftarATPText !== "string") return [];
-  const lines = daftarATPText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const lines = daftarATPText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
   const result = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -658,9 +514,11 @@ function parseDaftarATP(daftarATPText, defaultJp) {
     const tpMatch = line.match(/TP:\s*(.+?)\s*\|\s*Materi:/i) || line.match(/TP:\s*([^|]+)/i);
     const matMatch = line.match(/Materi:\s*(.+?)\s*\|\s*Alokasi:/i) || line.match(/Materi:\s*([^|]+)/i);
     const jpMatch = line.match(/Alokasi:\s*(\d+)/i);
+
     if (!kodeMatch && !tpMatch) continue;
+
     result.push({
-      kode_tp: kodeMatch ? normalizeKode(kodeMatch[1], i) : `TP-${String(i + 1).padStart(2, "0")}`,
+      kode_tp: kodeMatch ? kodeMatch[1].trim() : `TP-${String(i + 1).padStart(2, "0")}`,
       semester: semMatch && semMatch[1].toLowerCase() === "genap" ? "Genap" : "Ganjil",
       elemen: elemMatch ? elemMatch[1].trim() : "-",
       tujuan_pembelajaran: tpMatch ? tpMatch[1].trim() : line,
@@ -669,25 +527,6 @@ function parseDaftarATP(daftarATPText, defaultJp) {
     });
   }
   return result;
-}
-
-// daftarTP dikirim app.js sebagai array objek (jp_prosem sudah dikondisikan guru)
-function mapDaftarTP(daftarTP, defaultJp) {
-  if (!Array.isArray(daftarTP)) return [];
-  return daftarTP
-    .map((t, i) => {
-      const jpProsem = Number(t.jp_prosem);
-      const jpAtp = Number(t.alokasi_jp);
-      return {
-        kode_tp: normalizeKode(t.kode_tp, i),
-        semester: String(t.semester || "").toLowerCase().includes("genap") ? "Genap" : "Ganjil",
-        elemen: String(t.elemen || "-").trim(),
-        tujuan_pembelajaran: String(t.tujuan_pembelajaran || "-").trim(),
-        topik_materi: String(t.topik_materi || "-").trim(),
-        alokasi_jp: jpProsem > 0 ? jpProsem : jpAtp > 0 ? jpAtp : Math.max(2, Number(defaultJp) || 4),
-      };
-    })
-    .filter((t) => t.tujuan_pembelajaran || t.topik_materi);
 }
 
 function normalizeMonths(rawMonths, defaults) {
@@ -700,13 +539,15 @@ function normalizeMonths(rawMonths, defaults) {
     const jumlahPekanRaw = Number(found?.jumlah_pekan);
     const jumlah_pekan = jumlahPekanRaw === 5 ? 5 : jumlahPekanRaw === 4 ? 4 : def.jumlah_pekan;
 
-    const rawNonEff = Array.isArray(found?.pekan_tidak_efektif) ? found.pekan_tidak_efektif : def.pekan_tidak_efektif;
+    const rawNonEff = Array.isArray(found?.pekan_tidak_efektif)
+      ? found.pekan_tidak_efektif
+      : def.pekan_tidak_efektif;
 
-    const pekan_tidak_efektif = [
-      ...new Set(
-        rawNonEff.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 1 && n <= jumlah_pekan)
-      ),
-    ].sort((a, b) => a - b);
+    const pekan_tidak_efektif = [...new Set(
+      rawNonEff
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= jumlah_pekan)
+    )].sort((a, b) => a - b);
 
     return {
       nama: def.nama,
@@ -717,9 +558,8 @@ function normalizeMonths(rawMonths, defaults) {
   });
 }
 
-function buildSemesterSchedule(tpItems, months, jpPerMinggu, jpPerPertemuan) {
+function buildSemesterSchedule(tpItems, months, jpPerMinggu) {
   const jpMinggu = Math.max(1, Number(jpPerMinggu) || 2);
-  const jpPert = Math.max(1, Number(jpPerPertemuan) || jpMinggu);
   const totalPekan = months.reduce((s, m) => s + m.jumlah_pekan, 0);
 
   const effectiveSlots = [];
@@ -743,24 +583,27 @@ function buildSemesterSchedule(tpItems, months, jpPerMinggu, jpPerPertemuan) {
 
   const kebutuhanAwal = adjusted.reduce((s, t) => s + t.awal_jp, 0);
 
-  // Penyesuaian proporsional bila kebutuhan TP melebihi kapasitas KBM semester
   if (adjusted.length > 0 && kapasitasKBM > 0 && kebutuhanAwal > kapasitasKBM) {
     if (adjusted.length <= pekanEfektif) {
       const weeksArr = adjusted.map((t) => Math.max(1, Math.round(t.awal_jp / jpMinggu)));
       let sumWeeks = weeksArr.reduce((s, w) => s + w, 0);
-      while (sumWeeks > pekanEfektif) {
-        let cutIdx = -1;
-        let maxW = 1;
-        for (let i = weeksArr.length - 1; i >= 0; i--) {
-          if (weeksArr[i] > maxW) {
-            maxW = weeksArr[i];
-            cutIdx = i;
+
+      if (sumWeeks > pekanEfektif) {
+        while (sumWeeks > pekanEfektif) {
+          let cutIdx = -1;
+          let maxW = 1;
+          for (let i = weeksArr.length - 1; i >= 0; i--) {
+            if (weeksArr[i] > maxW) {
+              maxW = weeksArr[i];
+              cutIdx = i;
+            }
           }
+          if (cutIdx === -1) break;
+          weeksArr[cutIdx] -= 1;
+          sumWeeks -= 1;
         }
-        if (cutIdx === -1) break;
-        weeksArr[cutIdx] -= 1;
-        sumWeeks -= 1;
       }
+
       adjusted.forEach((t, i) => {
         t.final_jp = weeksArr[i] * jpMinggu;
         t.selisih_jp = t.final_jp - t.awal_jp;
@@ -777,7 +620,6 @@ function buildSemesterSchedule(tpItems, months, jpPerMinggu, jpPerPertemuan) {
     }
   }
 
-  // Distribusi JP berurutan per pekan efektif
   const remaining = effectiveSlots.map(() => jpMinggu);
   let slotIdx = 0;
   let terjadwal = 0;
@@ -785,6 +627,7 @@ function buildSemesterSchedule(tpItems, months, jpPerMinggu, jpPerPertemuan) {
   const scheduledTPs = adjusted.map((tp) => {
     const grid = months.map(() => ({}));
     let need = tp.final_jp;
+
     while (need > 0 && slotIdx < effectiveSlots.length) {
       const take = Math.min(need, remaining[slotIdx]);
       if (take > 0) {
@@ -796,9 +639,10 @@ function buildSemesterSchedule(tpItems, months, jpPerMinggu, jpPerPertemuan) {
       }
       if (remaining[slotIdx] <= 0) slotIdx++;
     }
+
     return {
       ...tp,
-      pertemuan: Math.max(1, Math.ceil(tp.final_jp / jpPert)),
+      pertemuan: Math.max(1, Math.ceil(tp.final_jp / jpMinggu)),
       grid,
     };
   });
@@ -808,13 +652,24 @@ function buildSemesterSchedule(tpItems, months, jpPerMinggu, jpPerPertemuan) {
     .map((m) => `${m.nama} mgg ${m.pekan_tidak_efektif.join(",")}: ${m.keterangan}`)
     .join("; ");
 
-  return { months, totalPekan, pekanEfektif, pekanTidakEfektif, kapasitasKBM, kebutuhanAwal, terjadwal, tps: scheduledTPs, nonEffNotes };
+  return {
+    months,
+    totalPekan,
+    pekanEfektif,
+    pekanTidakEfektif,
+    kapasitasKBM,
+    kebutuhanAwal,
+    terjadwal,
+    tps: scheduledTPs,
+    nonEffNotes,
+  };
 }
 
 function renderPromesMatrixBlock(sectionTitle, sched, jpMinggu) {
   const thStyle =
     "border:1px solid #64748b; background-color:#e2e8f0; color:#0f172a; font-weight:bold; text-align:center; vertical-align:middle; padding:3px 2px; font-size:7.5pt;";
-  const tdStyle = "border:1px solid #94a3b8; vertical-align:middle; padding:4px 3px; font-size:7.8pt; color:#0f172a;";
+  const tdStyle =
+    "border:1px solid #94a3b8; vertical-align:middle; padding:4px 3px; font-size:7.8pt; color:#0f172a;";
   const weekWidth = (64 / Math.max(1, sched.totalPekan)).toFixed(2);
 
   const monthHeaders = sched.months
@@ -909,7 +764,7 @@ function renderProtaPromesTemplate({ meta, ganjilSched, genapSched, showGanjil, 
   ];
 
   const totalProtaJP = protaTPs.reduce((s, t) => s + t.final_jp, 0);
-  const totalProtaPert = protaTPs.reduce((s, t) => s + t.pertemuan, 0);
+  const totalProtaMgg = protaTPs.reduce((s, t) => s + t.pertemuan, 0);
 
   const thProta =
     "border:1px solid #64748b; background-color:#e2e8f0; color:#0f172a; font-weight:bold; text-align:center; vertical-align:middle; padding:5px 4px; font-size:8.5pt;";
@@ -928,7 +783,7 @@ function renderProtaPromesTemplate({ meta, ganjilSched, genapSched, showGanjil, 
         <td style="${tdProta} text-align:center; width:10%;">
           <strong>${tp.final_jp} JP</strong>${tp.selisih_jp < 0 ? `<br /><span style="font-size:7pt; color:#0284c7;">${tp.selisih_jp} JP (awal ${tp.awal_jp} JP)</span>` : ""}
         </td>
-        <td style="${tdProta} text-align:center; width:9%;">${tp.pertemuan} pert</td>
+        <td style="${tdProta} text-align:center; width:9%;">${tp.pertemuan} mgg</td>
       </tr>`
         )
         .join("")
@@ -958,7 +813,7 @@ function renderProtaPromesTemplate({ meta, ganjilSched, genapSched, showGanjil, 
     <p style="margin:0; font-size:9pt; color:#1e293b;">
       Mata Pelajaran: <strong>${esc(meta.mapel || "-")}</strong> |
       Fase/Kelas: <strong>${esc(meta.fase || "-")} / ${esc(meta.kelas || "-")}</strong> |
-      Alokasi: <strong>${jpMinggu} JP/minggu</strong> (${esc(meta.jpPerPertemuan || "-")} JP/pertemuan) |
+      Alokasi Input Pengajar: <strong>${jpMinggu} JP/minggu</strong> |
       TA <strong>${esc(meta.tahunAjaran || "2026/2027")}</strong>
     </p>
   </div>
@@ -988,7 +843,7 @@ function renderProtaPromesTemplate({ meta, ganjilSched, genapSched, showGanjil, 
       <tr>
         <td colspan="4" style="${tdProta} text-align:right; font-weight:bold; background-color:#f8fafc;">Total Alokasi Waktu</td>
         <td style="${tdProta} text-align:center; font-weight:bold; background-color:#f8fafc;">${totalProtaJP} JP</td>
-        <td style="${tdProta} text-align:center; font-weight:bold; background-color:#f8fafc;">${totalProtaPert} pert</td>
+        <td style="${tdProta} text-align:center; font-weight:bold; background-color:#f8fafc;">${totalProtaMgg} mgg</td>
       </tr>
     </tbody>
   </table>
@@ -1002,42 +857,31 @@ function renderProtaPromesTemplate({ meta, ganjilSched, genapSched, showGanjil, 
 // =========================================================================
 export async function onRequestPost(context) {
   try {
-    const env = context.env;
-    if (!env.GEMINI_API_KEY) {
-      return jsonResponse({ error: "GEMINI_API_KEY belum dipasang di pengaturan Cloudflare Pages." }, 500);
+    const apiKey = context.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return new Response(
+        JSON.stringify({ error: "GEMINI_API_KEY belum dipasang di pengaturan Cloudflare Pages." }),
+        { status: 500, headers: { "Content-Type": "application/json" } }
+      );
     }
 
-    let body;
-    try {
-      body = await context.request.json();
-    } catch (_) {
-      return jsonResponse({ error: "Permintaan tidak valid (bukan JSON)." }, 400);
-    }
-
+    const body = await context.request.json();
     const {
       jenis,
       mapel,
       kelas,
       fase,
       jpPerMinggu,
-      jpPerPertemuan,
-      menitPerJp,
       semester,
       tahunAjaran,
       cakupanProta,
       daftarATP,
-      daftarTP,
       jadwalTeks,
       kaldikTeks,
       referensiCP,
       topik,
       jumlahTP,
       detail,
-      catatanKonteks,
-      rpeTeks,
-      // Identitas & tanda tangan
-      namaGuru,
-      sekolah,
       namaPenyusun,
       nipGuru,
       satuanPendidikan,
@@ -1052,42 +896,25 @@ export async function onRequestPost(context) {
       temaProjek,
       alokasiWaktu,
       kotaTanggal,
-      // Khusus RPP
-      kodeTp,
-      elemen,
-      tujuanPembelajaran,
-      levelSolo,
-      strategiModel,
-      metodePembelajaran,
-      frekuensiMinggu,
-      polaPertemuan,
-      totalJpTp,
-      jpAtpAsli,
-      sumberJp,
-      jumlahPertemuan,
-      rincianPertemuanTeks,
-      // Khusus LKPD / Asesmen / Analisis
-      rppKonteks,
-      bentukAsesmen,
-      pendekatanKktp,
-      jumlahSoal,
-      kktpNilai,
-      ringkasanNilai,
     } = body;
 
     const jenisNorm = String(jenis || "").toLowerCase();
-    const isPPM = jenisNorm === "rpp" || jenisNorm.includes("modul ajar") || jenisNorm === "ppm" || jenisNorm.includes("perencanaan pembelajaran mendalam");
-    const isProtaPromes = jenisNorm === "prota_promes" || jenisNorm.includes("prota") || jenisNorm.includes("promes");
+    const isPPM = ["rpp", "modul ajar", "ppm", "perencanaan pembelajaran mendalam"].some((k) =>
+      jenisNorm.includes(k)
+    );
+    const isProtaPromes =
+      jenisNorm === "prota_promes" || jenisNorm.includes("prota") || jenisNorm.includes("promes");
 
-    // =====================================================================
-    // MODE 1: ATP (ARRAY JSON)
-    // =====================================================================
+    // =========================================================================
+    // MODE 1: ANALISIS CP -> ATP (ARRAY JSON)
+    // =========================================================================
     if (jenis === "ATP") {
-      if (!referensiCP || !String(referensiCP).trim()) {
-        return jsonResponse({ error: "Dokumen CP untuk mata pelajaran ini masih kosong. Lengkapi dulu di Submenu 1." }, 400);
+      if (!referensiCP || !referensiCP.trim()) {
+        return new Response(
+          JSON.stringify({ error: "Dokumen CP untuk mata pelajaran ini masih kosong. Lengkapi dulu di Submenu 1." }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
+        );
       }
-      const jpMinggu = Math.max(1, Number(jpPerMinggu) || 2);
-      const jpPert = Math.max(1, Number(jpPerPertemuan) || jpMinggu);
 
       const targetJumlah = jumlahTP
         ? `Buat tepat ${jumlahTP} Tujuan Pembelajaran (TP).`
@@ -1097,23 +924,21 @@ export async function onRequestPost(context) {
 Susun Alur Tujuan Pembelajaran (ATP) untuk:
 - Mata Pelajaran: ${mapel}
 - Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
-- Alokasi Waktu: ${jpMinggu} JP per minggu, ${jpPert} JP per pertemuan
-- Tema Terapan / Fokus Konteks (dari Guru): ${catatanKonteks || topik || "Sesuaikan konteks lingkungan & kehidupan peserta didik"}
+- Alokasi Waktu: ${jpPerMinggu || 2} JP per minggu
+- Tema Terapan / Fokus Konteks per Elemen (dari Guru): ${topik || "Sesuaikan konteks lingkungan & kehidupan peserta didik"}
 - Catatan Tambahan Guru: ${detail || "-"}
-${rpeTeks ? `- Ringkasan RPE (pekan efektif): ${String(rpeTeks).slice(0, 2500)}` : ""}
 
 TEKS CAPAIAN PEMBELAJARAN (CP):
 """
-${String(referensiCP).slice(0, 22000)}
+${referensiCP.slice(0, 22000)}
 """
 
-ATURAN WAJIB:
+PRINSIP & ATURAN WAJIB PENYUSUNAN ATP:
 1. ${targetJumlah}
-2. ATP bersifat SATU alur linier yang logis (sederhana -> kompleks), tuntas satu fase, tidak bercabang.
+2. ATP bersifat SATU alur linier yang logis (sederhana -> kompleks), tuntas satu fase, dan tidak bercabang.
 3. Setiap TP diberi "kode_tp" berurutan (TP-01, TP-02, dst.).
 4. "tujuan_pembelajaran" memuat 2 komponen: Kompetensi (progresi Taksonomi SOLO: Unistructural -> Multistructural -> Relational -> Extended Abstract) + Lingkup Materi.
-5. "alokasi_jp" harus kelipatan ${jpPert} (JP per pertemuan). Total JP seluruh TP pada satu semester sebaiknya mendekati ${jpMinggu} JP x 16 pekan efektif = ${jpMinggu * 16} JP.
-6. Kembalikan HANYA array JSON murni tanpa teks pengantar:
+5. Kembalikan HANYA array JSON murni tanpa teks pengantar:
 [
   {
     "urutan": 1,
@@ -1126,135 +951,137 @@ ATURAN WAJIB:
     "topik_materi": "Materi Pokok (Konteks/Tema Terapan)",
     "strategi_model": "Discovery Learning",
     "metode_pembelajaran": "Observasi, Diskusi, Studi Literatur",
-    "alokasi_jp": ${jpPert * 2}
+    "alokasi_jp": 4
   }
 ]`;
 
-      const r = await callGemini(
-        env,
-        {
-          contents: [{ parts: [{ text: promptATP }] }],
-          generationConfig: { temperature: 0.3, maxOutputTokens: 8192, responseMimeType: "application/json" },
+      const { data, modelUsed } = await callGeminiWithFallback(apiKey, {
+        contents: [{ parts: [{ text: promptATP }] }],
+        generationConfig: {
+          temperature: 0.3,
+          maxOutputTokens: 8192,
+          responseMimeType: "application/json",
         },
-        (text) => {
-          const parsed = extractJson(text, "[", "]");
-          const items = Array.isArray(parsed)
-            ? parsed
-            : parsed.items || parsed.tp || parsed.data || parsed.alur_tujuan_pembelajaran || [];
-          if (!Array.isArray(items) || items.length === 0) throw new Error("Daftar TP kosong.");
-          return items;
-        }
-      );
-      return jsonResponse({ items: r.parsed, modelUsed: r.model });
+      });
+
+      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
+      const parsed = extractJson(rawText, "[", "]");
+      const items = Array.isArray(parsed)
+        ? parsed
+        : parsed.items || parsed.tp || parsed.data || parsed.alur_tujuan_pembelajaran || [];
+
+      if (!Array.isArray(items) || items.length === 0) {
+        throw new Error("Respons AI belum mengembalikan daftar TP. Silakan klik Proses ulang.");
+      }
+
+      return new Response(JSON.stringify({ items, modelUsed }), {
+        headers: { "Content-Type": "application/json" },
+      });
     }
 
-    // =====================================================================
-    // MODE 2: RPP / MODUL AJAR / PPM (FORMAT TERKUNCI M5.LK2)
-    // =====================================================================
+    // =========================================================================
+    // MODE 2: RPP / MODUL AJAR / PPM (FORMAT TERKUNCI M5.LK2 VIA JSON -> TEMPLATE)
+    // =========================================================================
     if (isPPM) {
-      const jpp = Math.max(1, Number(jpPerPertemuan) || Number(jpPerMinggu) || 2);
-      const mnt = Math.max(25, Number(menitPerJp) || 45);
-      const totalJp = Number(totalJpTp) || 0;
-      const nPert = Number(jumlahPertemuan) || 0;
-      const menitSatuPertemuan = jpp * mnt;
-      const tema = temaProjek || topik || "";
-
-      const alokasiFinal =
-        alokasiWaktu ||
-        (totalJp && nPert
-          ? `${nPert} Pertemuan (${totalJp} JP x ${mnt} menit = ${totalJp * mnt} menit; @ ${jpp} JP = ${menitSatuPertemuan} menit/pertemuan)`
-          : "");
-
       const promptPPM = `Anda adalah pakar kurikulum nasional Indonesia (Pembelajaran Mendalam / Deep Learning).
 Isi konten Perencanaan Pembelajaran Mendalam (PPM) untuk:
 - Mata Pelajaran: ${mapel || "-"}
 - Kelas / Fase: ${kelas || "-"} / ${fase || "-"}
-- Kode & Tujuan Pembelajaran (WAJIB dijadikan acuan): [${kodeTp || "-"}] ${tujuanPembelajaran || "-"}
-- Level Taksonomi SOLO: ${levelSolo || "-"}
-- Elemen: ${elemen || "-"}
-- Topik / Tema / Projek: ${tema || "-"}
-- Model / Strategi: ${strategiModel || "-"}; Metode: ${metodePembelajaran || "-"}
-- Alokasi Waktu: ${alokasiFinal || (jpPerMinggu ? `${jpPerMinggu} JP/minggu` : "-")}
-- Rincian Pertemuan:
-${rincianPertemuanTeks || "-"}
+- Topik / Tema / Projek: ${temaProjek || topik || "-"}
+- Alokasi Waktu / JP: ${alokasiWaktu || (jpPerMinggu ? `${jpPerMinggu} JP` : "-")}
 - Semester / Tahun Ajaran: ${semester || "-"} / ${tahunAjaran || "2026/2027"}
 - Bidang / Program / Konsentrasi Keahlian (jika SMK): ${bidangKeahlian || "-"} / ${programKeahlian || "-"} / ${konsentrasiKeahlian || "-"}
 - Aspek IPAS (jika mapel Projek IPAS): ${aspekIpas || "-"}
 - Catatan Tambahan Guru: ${detail || "-"}
-${referensiCP ? `\nACUAN CP:\n"""\n${String(referensiCP).slice(0, 12000)}\n"""` : ""}
+${referensiCP ? `\nWAJIB MENGACU PADA CP BERIKUT:\n"""\n${referensiCP.slice(0, 20000)}\n"""` : ""}
 
 ATURAN WAJIB:
-1. Isi semua kunci JSON secara operasional dan konkret (JANGAN gunakan markdown seperti ** atau # di dalam nilai teks). RINGKAS: setiap butir kegiatan maksimal 30 kata, 3 sampai 5 butir per bagian.
-2. dimensi_profil_lulusan HANYA dipilih dari 8 opsi persis ini:
+1. Isi semua kunci JSON secara mendalam, operasional, dan konkret (JANGAN gunakan markdown seperti ** atau # di dalam nilai teks).
+2. Pastikan dimensi_profil_lulusan HANYA dipilih dari 8 opsi persis ini:
    ["Keimanan dan Ketakwaan kepada Tuhan YME", "Kewargaan", "Penalaran Kritis", "Kreativitas", "Kolaborasi", "Kemandirian", "Kesehatan", "Komunikasi"]
-3. Bagian pengalaman_belajar menggambarkan SATU PERTEMUAN TIPIKAL berdurasi ${menitSatuPertemuan} menit (${jpp} JP x ${mnt} menit). Jumlah "menit" awal + memahami + mengaplikasi + merefleksi + penutup HARUS = ${menitSatuPertemuan}. Cantumkan prinsip (berkesadaran / bermakna / menggembirakan) dan interaksi saling memuliakan.
-4. ${nPert > 1 ? `Isi "rencana_pertemuan" dengan TEPAT ${Math.min(nPert, 24)} butir (satu per pertemuan), masing-masing berupa objek {"pertemuan": nomor, "jp": angka, "fokus": "fokus pembelajaran", "kegiatan": "ringkasan kegiatan maks 20 kata"} yang berurutan dan progresif sampai TP tercapai.` : `"rencana_pertemuan" boleh berupa array kosong [].`}
-5. asesmen_pembelajaran selaraskan dengan assessment as/for/of learning (diagnostik, formatif dengan umpan balik, sumatif).
-6. Kembalikan HANYA objek JSON murni dengan struktur persis:
+3. Pada pengalaman_belajar (awal, inti.memahami, inti.mengaplikasi, inti.merefleksi, penutup), tuliskan prinsip pembelajaran yang relevan (berkesadaran / bermakna / menggembirakan), cantumkan interaksi saling memuliakan (guru-murid, murid-murid), dan pastikan total angka "menit" konsisten dengan alokasi waktu.
+4. Pada asesmen_pembelajaran, selaraskan dengan konsep assessment as learning, assessment for learning, dan assessment of learning (diagnostik/awal, formatif/proses dengan umpan balik, sumatif/akhir).
+5. Kembalikan HANYA objek JSON murni dengan struktur persis berikut:
 {
   "judul_tema_projek": "...",
   "identitas": {
-    "bidang_keahlian": "isi jika SMK/relevan, atau '-'",
-    "program_keahlian": "isi jika SMK/relevan, atau '-'",
-    "konsentrasi_keahlian": "isi jika SMK/relevan, atau '-'",
-    "aspek_ipas": "isi jika mapel Projek IPAS, atau '-'",
+    "bidang_keahlian": "Isi jika SMK/relevan, atau '-'",
+    "program_keahlian": "Isi jika SMK/relevan, atau '-'",
+    "konsentrasi_keahlian": "Isi jika SMK/relevan, atau '-'",
+    "aspek_ipas": "Isi jika mapel Projek IPAS, atau '-'",
     "tema_projek": "...",
-    "prediksi_alokasi_waktu": "${alokasiFinal || "..."}"
+    "prediksi_alokasi_waktu": "Contoh: 2 Pertemuan (4 JP x 45 menit = 180 menit)"
   },
   "identifikasi": {
-    "peserta_didik": "pengetahuan awal, minat, kebutuhan belajar, potensi kesulitan dan antisipasinya",
-    "materi_pelajaran": "jenis pengetahuan, relevansi kehidupan nyata, tingkat kesulitan, media/sumber belajar, integrasi nilai",
+    "peserta_didik": "Pengetahuan awal, minat, latar belakang, kebutuhan belajar, keterampilan dasar, serta potensi kesulitan dan antisipasinya",
+    "materi_pelajaran": "Jenis pengetahuan, relevansi kehidupan nyata, tingkat kesulitan, struktur materi, media/sumber belajar, serta integrasi nilai dan karakter",
     "dimensi_profil_lulusan": ["Penalaran Kritis", "Kolaborasi", "Komunikasi"],
-    "alasan_dpl": "penjelasan singkat bagaimana DPL terpilih dikuatkan"
+    "alasan_dpl": "Penjelasan singkat bagaimana DPL terpilih dikuatkan"
   },
   "desain_pembelajaran": {
     "capaian_pembelajaran": "...",
     "lintas_disiplin_ilmu": "...",
     "tujuan_pembelajaran": ["TP 1 (kompetensi + lingkup materi)", "TP 2 ..."],
     "topik_pembelajaran": "...",
-    "praktik_pedagogis": "model, strategi, dan metode pembelajaran",
-    "kemitraan_pembelajaran": "kolaborasi dengan guru, murid, orang tua, komunitas, atau dunia kerja",
-    "lingkungan_pembelajaran": "ruang fisik, ruang virtual, budaya belajar",
-    "pemanfaatan_digital": "teknologi/aplikasi digital spesifik"
+    "praktik_pedagogis": "Model, strategi, dan metode pembelajaran",
+    "kemitraan_pembelajaran": "Kolaborasi dengan guru lain, murid, orang tua, komunitas, atau dunia kerja/industri",
+    "lingkungan_pembelajaran": "Integrasi ruang fisik, ruang virtual, dan budaya belajar",
+    "pemanfaatan_digital": "Teknologi/aplikasi digital spesifik"
   },
-  "rencana_pertemuan": [],
   "pengalaman_belajar": {
-    "awal": { "prinsip": "berkesadaran, bermakna, menggembirakan", "kegiatan": ["..."], "menit": 15 },
-    "inti": {
-      "memahami": { "prinsip": "berkesadaran, bermakna", "kegiatan": ["..."], "menit": 30 },
-      "mengaplikasi": { "prinsip": "bermakna, menggembirakan", "kegiatan": ["..."], "menit": 50 },
-      "merefleksi": { "prinsip": "berkesadaran, bermakna", "kegiatan": ["..."], "menit": 25 }
+    "awal": {
+      "prinsip": "berkesadaran, bermakna, menggembirakan",
+      "kegiatan": ["Orientasi bermakna...", "Apersepsi kontekstual...", "Motivasi menggembirakan dan penyampaian TP..."],
+      "menit": 15
     },
-    "penutup": { "prinsip": "berkesadaran, bermakna, menggembirakan", "kegiatan": ["..."], "menit": 15 }
+    "inti": {
+      "memahami": {
+        "prinsip": "berkesadaran, bermakna",
+        "kegiatan": ["Langkah 1...", "Langkah 2..."],
+        "menit": 45
+      },
+      "mengaplikasi": {
+        "prinsip": "bermakna, menggembirakan",
+        "kegiatan": ["Langkah 1...", "Langkah 2..."],
+        "menit": 75
+      },
+      "merefleksi": {
+        "prinsip": "berkesadaran, bermakna",
+        "kegiatan": ["Langkah 1...", "Langkah 2..."],
+        "menit": 30
+      }
+    },
+    "penutup": {
+      "prinsip": "berkesadaran, bermakna, menggembirakan",
+      "kegiatan": ["Umpan balik konstruktif...", "Kesimpulan pembelajaran...", "Perencanaan pembelajaran selanjutnya..."],
+      "menit": 15
+    }
   },
-  "asesmen_pembelajaran": { "awal": "...", "proses": "...", "akhir": "..." },
+  "asesmen_pembelajaran": {
+    "awal": "...",
+    "proses": "...",
+    "akhir": "..."
+  },
   "lampiran": {
-    "instrumen_asesmen": "ringkasan contoh pertanyaan/tugas asesmen awal, proses, akhir",
+    "instrumen_asesmen": "Ringkasan contoh pertanyaan/tugas untuk asesmen awal, proses, dan akhir",
     "rubrik_penilaian": [
       { "kriteria": "...", "skor_4": "...", "skor_3": "...", "skor_2": "...", "skor_1": "..." }
     ],
-    "bahan_bacaan_catatan": "ringkasan bahan ajar/LKPD singkat/daftar periksa observasi"
+    "bahan_bacaan_catatan": "Ringkasan bahan ajar/LKPD singkat/daftar periksa observasi kelas"
   }
 }`;
 
-      const r = await callGemini(
-        env,
-        {
-          contents: [{ parts: [{ text: promptPPM }] }],
-          generationConfig: { temperature: 0.25, maxOutputTokens: 8192, responseMimeType: "application/json" },
+      const { data, modelUsed } = await callGeminiWithFallback(apiKey, {
+        contents: [{ parts: [{ text: promptPPM }] }],
+        generationConfig: {
+          temperature: 0.25,
+          maxOutputTokens: 8192,
+          responseMimeType: "application/json",
         },
-        (text) => {
-          const obj = extractJson(text, "{", "}");
-          if (!obj || typeof obj !== "object" || !obj.desain_pembelajaran) {
-            throw new Error("Struktur PPM dari AI belum lengkap.");
-          }
-          return obj;
-        }
-      );
+      });
 
-      const ppmJson = r.parsed;
-      ppmJson.pengalaman_belajar = ppmJson.pengalaman_belajar || {};
-      normalizeMinutes(ppmJson.pengalaman_belajar, menitSatuPertemuan);
+      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+      const ppmJson = extractJson(rawText, "{", "}");
 
       const lockedHtml = renderPPMTemplate(ppmJson, {
         mapel,
@@ -1262,9 +1089,9 @@ ATURAN WAJIB:
         fase,
         jpPerMinggu,
         topik,
-        namaPenyusun: namaPenyusun || namaGuru,
+        namaPenyusun,
         nipGuru,
-        satuanPendidikan: satuanPendidikan || sekolah,
+        satuanPendidikan,
         kepalaSekolah,
         nipKepsek,
         wakaKurikulum,
@@ -1273,136 +1100,138 @@ ATURAN WAJIB:
         programKeahlian,
         konsentrasiKeahlian,
         aspekIpas,
-        temaProjek: temaProjek || topik,
-        alokasiWaktu: alokasiFinal,
+        temaProjek,
+        alokasiWaktu,
         kotaTanggal,
       });
 
-      return jsonResponse({ result: lockedHtml, modelUsed: r.model });
+      return new Response(JSON.stringify({ result: lockedHtml, modelUsed }), {
+        headers: { "Content-Type": "application/json" },
+      });
     }
 
-    // =====================================================================
-    // MODE 3: PROTA & PROMES
-    // =====================================================================
+    // =========================================================================
+    // MODE 3: PROTA & PROMES (FORMAT TERKUNCI SESUAI FORMAT FIX LAMA)
+    // =========================================================================
     if (isProtaPromes) {
       const jpMinggu = Math.max(1, Number(jpPerMinggu) || 2);
-      const jpPert = Math.max(1, Number(jpPerPertemuan) || jpMinggu);
-      const cakupanLower = String(cakupanProta || semester || "").toLowerCase();
+      const cakupanLower = String(cakupanProta || "").toLowerCase();
       const onlyGanjil = cakupanLower.includes("ganjil") && !cakupanLower.includes("genap");
       const onlyGenap = cakupanLower.includes("genap") && !cakupanLower.includes("ganjil");
       const showGanjil = !onlyGenap;
       const showGenap = !onlyGanjil;
 
-      // Sumber TP: daftarTP (dari app) -> teks daftarATP -> AI
-      let finalTPList = mapDaftarTP(daftarTP, jpMinggu);
-      if (!finalTPList.length) finalTPList = parseDaftarATP(daftarATP, jpMinggu);
-      const needGenerateTP = finalTPList.length === 0;
-      const hasKaldik = kaldikTeks && String(kaldikTeks).replace(/[:\s\n]/g, "").length > 15;
+      const parsedATP = parseDaftarATP(daftarATP, jpMinggu);
+      const needGenerateTP = parsedATP.length === 0;
 
-      let ganjilMonths = normalizeMonths(null, DEFAULT_MONTHS_GANJIL);
-      let genapMonths = normalizeMonths(null, DEFAULT_MONTHS_GENAP);
-      let modelUsed = "kalender standar";
-
-      // Panggil AI hanya bila perlu (ada Kaldik, atau TP harus dibuat)
-      if (hasKaldik || needGenerateTP) {
-        const promptProta = `Anda adalah pakar kurikulum nasional Indonesia.
+      const promptProta = `Anda adalah pakar kurikulum nasional Indonesia.
 Petakan kalender pekan efektif untuk Program Tahunan (Prota) dan Program Semester (Promes):
 - Mata Pelajaran: ${mapel || "-"}
 - Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
 - Tahun Ajaran: ${tahunAjaran || "2026/2027"}
 - Alokasi Waktu: ${jpMinggu} JP/minggu
-- Referensi Kalender Pendidikan (Kaldik): ${hasKaldik ? String(kaldikTeks).slice(0, 6000) : "Gunakan kalender pendidikan standar Kemendikdasmen."}
+- Referensi Kalender Pendidikan (Kaldik): ${kaldikTeks ? kaldikTeks.slice(0, 6000) : "Gunakan kalender pendidikan standar Kemendikdasmen (Ganjil 25 pekan / 18 pekan efektif; Genap 25 pekan / 18 pekan efektif)."}
 - Catatan Tambahan Guru: ${detail || "-"}
 ${
   needGenerateTP
-    ? `\nDATA ATP BELUM ADA. Turunkan 6 sampai 8 Tujuan Pembelajaran (TP) terukur dari CP berikut (seimbang Ganjil dan Genap):\n"""\n${String(referensiCP || "").slice(0, 12000)}\n"""`
-    : `\nDaftar ATP sudah ada di sistem, jadi kosongkan "tp_list" ([]). Fokus memetakan bulan & pekan tidak efektif dari Kaldik.`
+    ? `\nDATA ATP BELUM ADA. Turunkan 6 sampai 8 Tujuan Pembelajaran (TP) terukur dari CP berikut (seimbang antara Semester Ganjil dan Genap):\n"""\n${(referensiCP || "").slice(0, 15000)}\n"""`
+    : `\nDaftar ATP sudah tersedia di sistem, jadi kosongkan "tp_list" ([]). Fokus memetakan bulan & pekan tidak efektif dari Kaldik.`
 }
 
 ATURAN WAJIB:
-1. Ganjil wajib 6 bulan berurutan: Juli, Agustus, September, Oktober, November, Desember.
-2. Genap wajib 6 bulan berurutan: Januari, Februari, Maret, April, Mei, Juni.
-3. "jumlah_pekan" bernilai 4 atau 5.
-4. "pekan_tidak_efektif" berupa array nomor minggu (mis. [1,2,3]) untuk libur / MPLS / STS / SAS / SAT / bagi rapor sesuai Kaldik.
-5. Kembalikan HANYA objek JSON murni:
+1. Ganjil wajib berisi 6 bulan berurutan: Juli, Agustus, September, Oktober, November, Desember.
+2. Genap wajib berisi 6 bulan berurutan: Januari, Februari, Maret, April, Mei, Juni.
+3. "jumlah_pekan" bernilai 4 atau 5 (standar 25 pekan per semester).
+4. "pekan_tidak_efektif" berupa array nomor minggu (misal [1, 2, 3]) yang libur / MPLS / STS / SAS / SAT / bagi rapor sesuai Kaldik.
+5. Kembalikan HANYA objek JSON murni dengan struktur persis:
 {
-  "ganjil": [ { "nama": "Juli", "jumlah_pekan": 4, "pekan_tidak_efektif": [1,2,3], "keterangan": "Libur & MPLS" } ],
-  "genap":  [ { "nama": "Januari", "jumlah_pekan": 4, "pekan_tidak_efektif": [], "keterangan": "" } ],
+  "ganjil": [
+    { "nama": "Juli", "jumlah_pekan": 4, "pekan_tidak_efektif": [1, 2, 3], "keterangan": "Libur & MPLS" },
+    { "nama": "Agustus", "jumlah_pekan": 4, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "September", "jumlah_pekan": 4, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "Oktober", "jumlah_pekan": 5, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "November", "jumlah_pekan": 4, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "Desember", "jumlah_pekan": 4, "pekan_tidak_efektif": [1, 2, 3, 4], "keterangan": "SAS, Rapor & Libur" }
+  ],
+  "genap": [
+    { "nama": "Januari", "jumlah_pekan": 4, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "Februari", "jumlah_pekan": 4, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "Maret", "jumlah_pekan": 4, "pekan_tidak_efektif": [3, 4], "keterangan": "Libur Hari Raya / STS" },
+    { "nama": "April", "jumlah_pekan": 5, "pekan_tidak_efektif": [], "keterangan": "" },
+    { "nama": "Mei", "jumlah_pekan": 4, "pekan_tidak_efektif": [4], "keterangan": "Persiapan SAT" },
+    { "nama": "Juni", "jumlah_pekan": 4, "pekan_tidak_efektif": [1, 2, 3, 4], "keterangan": "SAT, Rapor & Libur" }
+  ],
   "tp_list": ${
     needGenerateTP
-      ? `[ { "kode_tp": "TP-01", "semester": "Ganjil", "elemen": "Nama Elemen", "tujuan_pembelajaran": "Peserta didik mampu ...", "topik_materi": "Materi pokok", "alokasi_jp": ${jpMinggu * 3} } ]`
+      ? `[
+    {
+      "kode_tp": "TP-01",
+      "semester": "Ganjil",
+      "elemen": "Nama Elemen",
+      "tujuan_pembelajaran": "Peserta didik mampu ...",
+      "topik_materi": "Materi pokok...",
+      "alokasi_jp": ${jpMinggu * 3}
+    }
+  ]`
       : "[]"
   }
-}
-(Isi array "ganjil" dan "genap" lengkap 6 bulan masing-masing.)`;
+}`;
 
-        try {
-          const r = await callGemini(
-            env,
-            {
-              contents: [{ parts: [{ text: promptProta }] }],
-              generationConfig: { temperature: 0.2, maxOutputTokens: 6144, responseMimeType: "application/json" },
-            },
-            (text) => extractJson(text, "{", "}")
-          );
-          const parsed = r.parsed;
-          ganjilMonths = normalizeMonths(parsed?.ganjil, DEFAULT_MONTHS_GANJIL);
-          genapMonths = normalizeMonths(parsed?.genap, DEFAULT_MONTHS_GENAP);
-          modelUsed = r.model;
+      const { data, modelUsed } = await callGeminiWithFallback(apiKey, {
+        contents: [{ parts: [{ text: promptProta }] }],
+        generationConfig: {
+          temperature: 0.2,
+          maxOutputTokens: 6144,
+          responseMimeType: "application/json",
+        },
+      });
 
-          if (needGenerateTP) {
-            finalTPList = (Array.isArray(parsed?.tp_list) ? parsed.tp_list : []).map((t, i) => ({
-              kode_tp: normalizeKode(t.kode_tp, i),
-              semester: String(t.semester || "").toLowerCase() === "genap" ? "Genap" : "Ganjil",
-              elemen: String(t.elemen || "-").trim(),
-              tujuan_pembelajaran: String(t.tujuan_pembelajaran || "-").trim(),
-              topik_materi: String(t.topik_materi || "-").trim(),
-              alokasi_jp: Math.max(1, Number(t.alokasi_jp) || jpMinggu * 3),
-            }));
-          }
-        } catch (err) {
-          // Jika TP harus dibuat AI tapi gagal -> lempar error. Jika hanya kalender -> pakai standar.
-          if (needGenerateTP) throw err;
-        }
-      }
+      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+      const parsed = extractJson(rawText, "{", "}");
 
-      if (!finalTPList.length) {
-        return jsonResponse({ error: "Belum ada Tujuan Pembelajaran. Susun ATP di Submenu 4 terlebih dahulu." }, 400);
-      }
+      const ganjilMonths = normalizeMonths(parsed?.ganjil, DEFAULT_MONTHS_GANJIL);
+      const genapMonths = normalizeMonths(parsed?.genap, DEFAULT_MONTHS_GENAP);
+
+      const finalTPList = parsedATP.length
+        ? parsedATP
+        : (Array.isArray(parsed?.tp_list) ? parsed.tp_list : []).map((t, i) => ({
+            kode_tp: String(t.kode_tp || `TP-${String(i + 1).padStart(2, "0")}`).trim(),
+            semester: String(t.semester || "").toLowerCase() === "genap" ? "Genap" : "Ganjil",
+            elemen: String(t.elemen || "-").trim(),
+            tujuan_pembelajaran: String(t.tujuan_pembelajaran || "-").trim(),
+            topik_materi: String(t.topik_materi || "-").trim(),
+            alokasi_jp: Math.max(1, Number(t.alokasi_jp) || jpMinggu * 3),
+          }));
 
       const ganjilTPs = finalTPList.filter((t) => t.semester !== "Genap");
       const genapTPs = finalTPList.filter((t) => t.semester === "Genap");
 
-      const ganjilSched = buildSemesterSchedule(ganjilTPs, ganjilMonths, jpMinggu, jpPert);
-      const genapSched = buildSemesterSchedule(genapTPs, genapMonths, jpMinggu, jpPert);
+      const ganjilSched = buildSemesterSchedule(ganjilTPs, ganjilMonths, jpMinggu);
+      const genapSched = buildSemesterSchedule(genapTPs, genapMonths, jpMinggu);
 
       const lockedProtaHtml = renderProtaPromesTemplate({
-        meta: { mapel, kelas, fase, jpPerMinggu: jpMinggu, jpPerPertemuan: jpPert, tahunAjaran: tahunAjaran || "2026/2027" },
+        meta: {
+          mapel,
+          kelas,
+          fase,
+          jpPerMinggu: jpMinggu,
+          tahunAjaran: tahunAjaran || "2026/2027",
+        },
         ganjilSched,
         genapSched,
         showGanjil,
         showGenap,
       });
 
-      const prosemMap = [
-        ...(showGanjil ? ganjilSched.tps : []),
-        ...(showGenap ? genapSched.tps : []),
-      ].map((t) => ({
-        kode_tp: t.kode_tp,
-        semester: t.semester,
-        jp_prosem: t.final_jp,
-        pertemuan_prosem: t.pertemuan,
-        catatan: t.selisih_jp !== 0 ? `Disesuaikan otomatis dari ${t.awal_jp} JP ke ${t.final_jp} JP (pekan efektif)` : "Sesuai input guru",
-      }));
-
-      return jsonResponse({ result: lockedProtaHtml, prosemMap, modelUsed });
+      return new Response(JSON.stringify({ result: lockedProtaHtml, modelUsed }), {
+        headers: { "Content-Type": "application/json" },
+      });
     }
 
-    // =====================================================================
-    // MODE 4: DOKUMEN HTML LAIN (RPE, LKPD, ASESMEN, ANALISIS_NILAI)
-    // =====================================================================
+    // =========================================================================
+    // MODE 4: GENERATOR DOKUMEN HTML LAINNYA (RPE, LKPD, ASESMEN, ANALISIS)
+    // =========================================================================
     let instruksiKhusus = "";
-    const jpMingguGen = Number(jpPerMinggu) || 2;
 
     if (jenis === "RPE") {
       instruksiKhusus = `
@@ -1410,64 +1239,22 @@ Buatkan dokumen resmi **RINCIAN PEKAN EFEKTIF (RPE)** dengan spesifikasi:
 - Mata Pelajaran: ${mapel}
 - Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
 - Tahun Ajaran / Semester: ${tahunAjaran || "2026/2027"} / Semester ${semester || "Ganjil"}
-- Alokasi Waktu: ${jpMingguGen} JP per minggu (${jpPerPertemuan || jpMingguGen} JP per pertemuan; ${frekuensiMinggu || "-"})
+- Alokasi Waktu: ${jpPerMinggu || 2} JP per minggu
 - Jadwal Mengajar Guru: ${jadwalTeks || "Sesuai jadwal reguler"}
-- Referensi Kalender Pendidikan (Kaldik): ${kaldikTeks ? String(kaldikTeks).slice(0, 6000) : "Gunakan kalender pendidikan standar Kemendikdasmen semester berjalan"}
+- Referensi Kalender Pendidikan (Kaldik): ${kaldikTeks || "Gunakan kalender pendidikan standar Kemendikdasmen semester berjalan"}
 - Catatan Tambahan Guru: ${detail || "-"}
 
-SUSUNAN WAJIB DOKUMEN RPE (TABEL HTML RAPI):
-1. Identitas Mata Pelajaran (Mapel, Fase/Kelas, Semester, Tahun Ajaran, JP/Minggu).
-2. Tabel I: Perhitungan Jumlah Pekan dalam Satu Semester (Kolom: No, Nama Bulan, Jumlah Pekan, Pekan Tidak Efektif, Pekan Efektif, Keterangan). Hitung totalnya akurat.
+SUSUNAN WAJIB DOKUMEN RPE (DALAM TABEL HTML RAPI):
+1. Identitas Mata Pelajaran (Mapel, Fase/Kelas, Semester, Tahun Ajaran, Jumlah JP/Minggu).
+2. Tabel I: Perhitungan Jumlah Pekan dalam Satu Semester (Kolom: No, Nama Bulan, Jumlah Pekan, Pekan Tidak Efektif, Pekan Efektif, Keterangan). Hitung totalnya secara akurat.
 3. Tabel II: Rincian Pekan Tidak Efektif (Kolom: No, Bulan, Kegiatan / Libur / Ujian / MPLS / Asesmen, Jumlah Pekan).
-4. Tabel III: Perhitungan JP Efektif:
+4. Tabel III: Perhitungan Jam Pelajaran (JP) Efektif:
    - Jumlah Pekan Efektif = ... pekan
-   - Jumlah JP Efektif = (Pekan Efektif x ${jpMingguGen} JP) = ... JP
+   - Jumlah Jam Pelajaran Efektif = (Jumlah Pekan Efektif × ${jpPerMinggu || 2} JP) = ... JP
    - Cadangan / Remedial / Pengayaan = ... JP
-   - JP Efektif untuk Materi Pokok = ... JP
-   - Estimasi jumlah pertemuan = JP efektif / ${jpPerPertemuan || jpMingguGen} JP per pertemuan
-5. Distribusi alokasi waktu materi berdasarkan CP (acu singkat):
-${referensiCP ? String(referensiCP).slice(0, 10000) : "Sesuaikan dengan ruang lingkup materi umum."}`;
-    } else if (jenis === "LKPD") {
-      instruksiKhusus = `
-Buatkan **LEMBAR KERJA PESERTA DIDIK (LKPD)** siap cetak:
-- Mata Pelajaran: ${mapel}
-- Kelas / Fase: ${kelas || ""} / ${fase || ""}
-- Judul / Topik Aktivitas: ${topik || "-"}
-- Tujuan Pembelajaran: ${tujuanPembelajaran || "-"}
-- Durasi: ${jpPerPertemuan || 2} JP x ${menitPerJp || 45} menit
-- Konteks dari Modul Ajar / RPP: ${rppKonteks ? String(rppKonteks).replace(/\s+/g, " ").slice(0, 6000) : "-"}
-- Catatan Tambahan Guru: ${detail || "-"}
-
-SUSUNAN: Identitas (Nama, Kelas, Kelompok, Tanggal), Tujuan, Petunjuk Belajar, Alat/Bahan, Langkah Kegiatan bertahap (Memahami, Mengaplikasi, Merefleksi), Tabel Pengamatan/Isian, Pertanyaan Pemantik HOTS, Kesimpulan, Refleksi Diri, dan Rubrik Penilaian singkat.`;
-    } else if (jenis === "ASESMEN") {
-      instruksiKhusus = `
-Buatkan **PAKET ASESMEN LENGKAP** dengan rincian:
-- Mata Pelajaran: ${mapel}
-- Kelas / Fase: ${kelas || ""} / ${fase || ""}
-- Semester / Tahun Ajaran: ${semester || "-"} / ${tahunAjaran || "2026/2027"}
-- Topik / Judul: ${topik || "-"}
-- Tujuan Pembelajaran Acuan: ${tujuanPembelajaran || "-"}
-- Bentuk Asesmen: ${bentukAsesmen || "Tes Tulis"}
-- Pendekatan KKTP: ${pendekatanKktp || "Interval Nilai (0-100)"}
-- Jumlah Soal/Butir: ${jumlahSoal || 10}
-- Catatan Tambahan Guru: ${detail || "-"}
-
-SUSUNAN WAJIB: (A) Kisi-kisi (tabel: No, TP/Indikator, Materi, Level Kognitif, Bentuk, No Soal), (B) Soal/instrumen sebanyak ${jumlahSoal || 10} butir, (C) Kunci jawaban / pedoman penskoran / rubrik, (D) Tabel KKTP sesuai pendekatan yang dipilih beserta tindak lanjut remedial & pengayaan.`;
-    } else if (jenis === "ANALISIS_NILAI") {
-      instruksiKhusus = `
-Buatkan **ANALISIS HASIL BELAJAR** untuk guru:
-- Sekolah: ${sekolah || "-"}
-- Mata Pelajaran: ${mapel || "-"}
-- Kelas: ${kelas || "-"}
-- Batas KKTP: ${kktpNilai || 75}
-
-DATA NILAI SISWA:
-${ringkasanNilai ? String(ringkasanNilai).slice(0, 12000) : "-"}
-
-REFLEKSI MENGAJAR TERBARU GURU:
-${detail || "-"}
-
-SUSUNAN: 1) Ringkasan statistik (rata-rata, tertinggi, terendah, jumlah tuntas/belum), 2) Kekuatan kelas, 3) Kelemahan / pola kesulitan, 4) Daftar siswa perlu pendampingan (nama saja), 5) Rekomendasi tindak lanjut (remedial, pengayaan, perbaikan strategi mengajar) yang konkret.`;
+   - Jam Efektif untuk Materi Pokok = ... JP
+5. Distribusi Alokasi Waktu Materi Berdasarkan CP (acu singkat pada CP berikut jika relevan):
+${referensiCP ? referensiCP.slice(0, 12000) : "Sesuaikan dengan ruang lingkup materi umum."}`;
     } else {
       instruksiKhusus = `
 Buatkan dokumen "${jenis}" dengan rincian:
@@ -1475,27 +1262,31 @@ Buatkan dokumen "${jenis}" dengan rincian:
 - Kelas / Fase: ${kelas || ""} ${fase || ""}
 - Topik / Materi Pokok: ${topik || "-"}
 - Catatan Tambahan: ${detail || "Sesuaikan dengan standar kurikulum terbaru"}
-${referensiCP ? `\nACUAN CP:\n"""\n${String(referensiCP).slice(0, 15000)}\n"""` : ""}`;
+${referensiCP ? `\nWAJIB MENGACU PADA CP BERIKUT:\n"""\n${referensiCP.slice(0, 20000)}\n"""` : ""}`;
     }
 
     const prompt = `Anda adalah asisten administrasi dan kurikulum guru profesional di Indonesia (Kurikulum Nasional / Pembelajaran Mendalam).
 ${instruksiKhusus}
 
 ATURAN FORMAT OUTPUT (SANGAT PENTING):
-1. Tulis langsung isi dokumen dalam format HTML bersih menggunakan tag <h3>, <h4>, <p>, <ul>, <ol>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>.
-2. JANGAN gunakan markdown seperti \`\`\`html atau ** atau #.
-3. Jangan membuat Kop Surat di bagian atas karena Kop Surat Gambar dipasang otomatis oleh sistem. Mulai langsung dari judul dokumen.`;
+1. Tulis langsung isi dokumen dalam format HTML bersih menggunakan tag <h3>, <p>, <ul>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>.
+2. JANGAN gunakan tanda markdown seperti \`\`\`html atau ** atau #.
+3. Jangan membuat Kop Surat di bagian paling atas karena Kop Surat Gambar akan dipasang otomatis oleh sistem saat dicetak/diunduh ke Word. Mulai langsung dari judul dokumen.`;
 
-    const r = await callGemini(env, {
+    const { data, modelUsed } = await callGeminiWithFallback(apiKey, {
       contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.4, maxOutputTokens: 8192 },
     });
 
-    const htmlResult = r.text.replace(/```html|```/gi, "").trim() || "<p>Tidak ada hasil.</p>";
-    return jsonResponse({ result: htmlResult, modelUsed: r.model });
+    let htmlResult = data.candidates?.[0]?.content?.parts?.[0]?.text || "<p>Tidak ada hasil.</p>";
+    htmlResult = htmlResult.replace(/```html|```/gi, "").trim();
+
+    return new Response(JSON.stringify({ result: htmlResult, modelUsed }), {
+      headers: { "Content-Type": "application/json" },
+    });
   } catch (err) {
-    const msg = err?.message || "Terjadi kesalahan pada server.";
-    const overloaded = /high demand|penuh/i.test(msg);
-    return jsonResponse({ error: msg }, overloaded ? 503 : 500);
+    return new Response(JSON.stringify({ error: err.message }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
   }
 }
