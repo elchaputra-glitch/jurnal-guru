@@ -1,22 +1,38 @@
-// =========================================================================
-// HELPER KEAMANAN, JSON PARSER & FALLBACK GEMINI (GRATIS)
-// =========================================================================
+// =============================================================================
+// FILE: functions/api/ai.js
+// Kotak Digital Pak El — Cloudflare Pages Function (Backend Gemini AI)
+// =============================================================================
+
+// =============================================================================
+// HELPER KEAMANAN, FORMATTER, JSON PARSER & FALLBACK GEMINI
+// =============================================================================
 function esc(val) {
   return String(val ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function formatText(val, fallback = "-") {
   if (Array.isArray(val)) {
-    const clean = val.map((x) => esc(String(x || "").trim())).filter(Boolean);
+    const clean = val.map((x) => esc(String(x ?? "").trim())).filter(Boolean);
     return clean.length ? clean.join("<br>") : fallback;
   }
   const txt = String(val ?? "").trim();
   if (!txt) return fallback;
   return esc(txt).replace(/\r?\n/g, "<br>");
+}
+
+function formatPayloadValue(val) {
+  if (val === undefined || val === null) return "";
+  if (typeof val === "string") return val.trim();
+  try {
+    return JSON.stringify(val, null, 2);
+  } catch {
+    return String(val).trim();
+  }
 }
 
 function formatMenit(val) {
@@ -33,6 +49,21 @@ function toList(val) {
   }
   if (typeof val === "string") {
     return val
+      .split(/\r?\n|,/)
+      .map((x) => x.replace(/^\d+[.)]\s*/, "").replace(/^[-•]\s*/, "").trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function toLineList(val) {
+  if (Array.isArray(val)) {
+    return val
+      .map((x) => String(x ?? "").replace(/^\d+[.)]\s*/, "").replace(/^[-•]\s*/, "").trim())
+      .filter(Boolean);
+  }
+  if (typeof val === "string") {
+    return val
       .split(/\r?\n/)
       .map((x) => x.replace(/^\d+[.)]\s*/, "").replace(/^[-•]\s*/, "").trim())
       .filter(Boolean);
@@ -41,7 +72,7 @@ function toList(val) {
 }
 
 function renderOrderedList(val) {
-  const items = toList(val);
+  const items = toLineList(val);
   if (!items.length) {
     return `<p style="margin:4px 0;">1. ...<br>2. ...</p>`;
   }
@@ -53,23 +84,132 @@ function renderOrderedList(val) {
 function renderCheckbox(selectedNormalized, keyword, label) {
   const checked = selectedNormalized.some((item) => item.includes(keyword));
   const box = checked ? "&#9745;" : "&#9744;";
-  return `<span style="font-size:13px;">${box}</span> ${checked ? `<strong>${label}</strong>` : label}`;
+  return `<span style="font-size:13px;">${box}</span> ${checked ? `<strong>${esc(label)}</strong>` : esc(label)}`;
+}
+
+function stripCodeFences(raw, lang = "") {
+  const pattern = lang ? new RegExp("```" + lang + "|```", "gi") : /```(?:html|json|txt)?|```/gi;
+  return String(raw || "").replace(pattern, "").trim();
+}
+
+function extractGeminiText(data, { expectJson = false } = {}) {
+  const blockReason = data?.promptFeedback?.blockReason;
+  if (blockReason) {
+    throw new Error(`Permintaan diblokir oleh filter keamanan AI (${blockReason}). Ubah atau ringkas teks input lalu coba lagi.`);
+  }
+
+  const candidate = data?.candidates?.[0];
+  if (!candidate) {
+    throw new Error("AI tidak mengembalikan kandidat jawaban. Silakan coba proses ulang.");
+  }
+
+  const finishReason = String(candidate.finishReason || "STOP").toUpperCase();
+  if (["SAFETY", "PROHIBITED_CONTENT", "SPII", "BLOCKLIST"].includes(finishReason)) {
+    throw new Error(`Respons AI dihentikan oleh filter keamanan (${finishReason}). Sesuaikan kata kunci input Anda.`);
+  }
+  if (finishReason === "RECITATION") {
+    throw new Error("Respons AI dihentikan karena terdeteksi pengulangan sumber asli (RECITATION). Beri konteks tambahan lalu coba ulang.");
+  }
+
+  const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+  const text = parts
+    .filter((p) => !p?.thought && typeof p?.text === "string")
+    .map((p) => p.text)
+    .join("")
+    .trim();
+
+  const truncated = finishReason === "MAX_TOKENS";
+  if (truncated && expectJson) {
+    throw new Error(
+      "Respons AI terpotong karena melewati batas panjang maksimal (MAX_TOKENS). Kurangi jumlah TP/soal atau ringkas catatan input lalu coba ulang."
+    );
+  }
+  if (!text) {
+    throw new Error(`AI tidak mengembalikan isi teks (finishReason: ${finishReason}). Silakan coba proses ulang.`);
+  }
+
+  return { text, truncated, finishReason };
 }
 
 function extractJson(raw, openChar = "{", closeChar = "}") {
-  const cleaned = String(raw || "").replace(/```json|```/gi, "").trim();
+  const cleaned = stripCodeFences(raw, "json");
+  if (!cleaned) {
+    throw new Error("Respons AI kosong atau belum berbentuk JSON. Silakan coba proses ulang.");
+  }
   try {
     return JSON.parse(cleaned);
   } catch {
     const start = cleaned.indexOf(openChar);
     const end = cleaned.lastIndexOf(closeChar);
     if (start === -1 || end === -1 || end < start) {
-      throw new Error(
-        "Respons AI belum terbaca sebagai JSON utuh (kemungkinan jumlah soal terlalu banyak dalam 1 proses). Coba kurangi jumlah soal menjadi 10–20 lalu ulangi."
-      );
+      throw new Error("Respons AI belum terbaca sebagai format JSON terstruktur. Silakan klik Proses ulang.");
     }
-    return JSON.parse(cleaned.slice(start, end + 1));
+    try {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    } catch {
+      throw new Error("Data JSON dari AI terpotong atau tidak valid. Kurangi jumlah item/soal atau klik Proses ulang.");
+    }
   }
+}
+
+function cleanAnswerKey(rawKey, tipeSoal = "PG") {
+  const stripped = String(rawKey ?? "")
+    .trim()
+    .replace(/^(?:kunci(?:\s*jawaban)?|jawaban)\s*[:=\-]\s*/i, "")
+    .trim();
+  if (!stripped) return "";
+
+  const upper = stripped.toUpperCase();
+  const tipeNorm = String(tipeSoal || "")
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_");
+
+  const isBSType =
+    tipeNorm.includes("BENAR_SALAH") ||
+    tipeNorm.includes("TRUE_FALSE") ||
+    tipeNorm === "BS";
+
+  // 1. Cek khusus Benar/Salah SEBELUM regex [A-E] ("BENAR" != "E", "SALAH" != "A")
+  if (isBSType) {
+    if (/^(?:A[.)\s]+)?(?:BENAR|TRUE)\b/.test(upper)) return "A";
+    if (/^(?:B[.)\s]+)?(?:SALAH|FALSE)\b/.test(upper)) return "B";
+    if (/^A(?:[.)\s]|$)/.test(upper) || upper === "T") return "A";
+    if (/^B(?:[.)\s]|$)/.test(upper) || upper === "F") return "B";
+    return "";
+  }
+
+  // 2. Uraian / Isian dikembalikan apa adanya
+  if (tipeNorm.includes("URAIAN") || tipeNorm.includes("ESSAY") || tipeNorm.includes("ISIAN")) {
+    return stripped;
+  }
+
+  // 3. Pilihan Ganda Kompleks
+  if (tipeNorm.includes("KOMPLEKS")) {
+    const matches = upper.match(/\b[A-E]\b/g) || [];
+    return [...new Set(matches)].join(", ");
+  }
+
+  // 4. Kata tunggal Benar/Salah/True/False tanpa penanda tipe eksplisit
+  if (/^(?:A[.)\s]+)?(?:BENAR|TRUE)$/.test(upper)) return "A";
+  if (/^(?:B[.)\s]+)?(?:SALAH|FALSE)$/.test(upper)) return "B";
+
+  // 5. Pilihan Ganda biasa (cocokkan huruf awal / batas kata)
+  const leadingMatch = upper.match(/^([A-E])(?:[.)\s:,]|$)/);
+  if (leadingMatch) return leadingMatch[1];
+
+  const wordMatch = upper.match(/\b([A-E])\b/);
+  return wordMatch ? wordMatch[1] : "";
+}
+
+function cleanOptionText(text) {
+  return String(text ?? "")
+    .trim()
+    .replace(/^[A-Ea-e][.)]\s*/, "")
+    .trim();
+}
+
+function normalizeExamLine(text) {
+  return String(text ?? "").replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim();
 }
 
 async function callGeminiWithFallback(apiKey, payload) {
@@ -79,32 +219,83 @@ async function callGeminiWithFallback(apiKey, payload) {
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await response.json();
 
-    if (response.ok) {
-      return data;
+    let response;
+    try {
+      response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    } catch (networkErr) {
+      lastError = `Koneksi ke model ${model} gagal: ${networkErr?.message || "network error"}`;
+      if (i === models.length - 1) throw new Error(lastError);
+      continue;
     }
 
-    lastError = data.error?.message || lastError;
+    const rawText = await response.text();
+    let data = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
+
+    if (response.ok && data) {
+      return { data, modelUsed: model };
+    }
+
+    if (response.ok && !data) {
+      lastError = `Respons model ${model} bukan JSON valid.`;
+    } else {
+      const snippet = rawText
+        ? rawText.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140)
+        : "";
+      lastError =
+        data?.error?.message ||
+        `HTTP ${response.status} dari ${model}${snippet ? `: ${snippet}` : ""}`;
+    }
+
     const isTransient =
-      [429, 500, 502, 503, 504].includes(response.status) ||
-      /high demand|overloaded|unavailable|quota/i.test(lastError);
+      [404, 429, 500, 502, 503, 504].includes(response.status) ||
+      !data ||
+      /high demand|overloaded|unavailable|quota|rate limit|not found|timeout/i.test(lastError);
 
     if (!isTransient || i === models.length - 1) {
       throw new Error(lastError);
     }
   }
+
   throw new Error(lastError);
 }
 
-// =========================================================================
+function buildAlokasiWaktuLabel({ alokasiWaktu, jumlahPertemuan, totalJpTp, menitPerJP, jpPerMinggu }) {
+  if (alokasiWaktu && String(alokasiWaktu).trim()) return String(alokasiWaktu).trim();
+  const jp = Number(totalJpTp) || 0;
+  const pert = Number(jumlahPertemuan) || 0;
+  const mnt = Number(menitPerJP) || 45;
+  if (jp > 0 && pert > 0) {
+    return `${pert} Pertemuan (${jp} JP × ${mnt} menit = ${jp * mnt} menit)`;
+  }
+  if (jp > 0) {
+    return `${jp} JP × ${mnt} menit (${jp * mnt} menit)`;
+  }
+  if (Number(jpPerMinggu) > 0) {
+    return `${Number(jpPerMinggu)} JP/minggu`;
+  }
+  return "";
+}
+
+function jsonResponse(obj, status = 200) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+// =============================================================================
 // TEMPLATE TERKUNCI 1: PPM / RPP / MODUL AJAR (FORMAT M5.LK2)
-// =========================================================================
+// =============================================================================
 function renderPPMTemplate(data, meta) {
   const id = data?.identitas || {};
   const ident = data?.identifikasi || {};
@@ -114,8 +305,11 @@ function renderPPMTemplate(data, meta) {
   const ases = data?.asesmen_pembelajaran || {};
   const lamp = data?.lampiran || {};
 
-  const selectedDpl = (Array.isArray(ident.dimensi_profil_lulusan) ? ident.dimensi_profil_lulusan : [])
-    .map((x) => String(x || "").toLowerCase());
+  const teacherDpl = toList(meta.dimensiDPL);
+  const aiDpl = Array.isArray(ident.dimensi_profil_lulusan) ? ident.dimensi_profil_lulusan : [];
+  const selectedDpl = (teacherDpl.length ? teacherDpl : aiDpl).map((x) =>
+    String(x || "").toLowerCase()
+  );
 
   const judulTema =
     meta.temaProjek ||
@@ -125,7 +319,7 @@ function renderPPMTemplate(data, meta) {
     "....................................";
 
   const satuanPendidikan = meta.satuanPendidikan || "";
-  const labelKepala = satuanPendidikan ? `Kepala ${esc(satuanPendidikan)}` : "Kepala SMK ……";
+  const labelKepala = satuanPendidikan ? `Kepala ${esc(satuanPendidikan)}` : "Kepala Sekolah";
   const tahunSkrg = new Date().getFullYear();
   const tanggalTtd = meta.kotaTanggal || `..............., ....................... ${tahunSkrg}`;
 
@@ -140,7 +334,9 @@ function renderPPMTemplate(data, meta) {
 
   const kelasFase = [meta.kelas, meta.fase].filter(Boolean).join(" / ") || "-";
   const alokasiDisplay =
-    meta.alokasiWaktu || id.prediksi_alokasi_waktu || (meta.jpPerMinggu ? `${meta.jpPerMinggu} JP` : "-");
+    meta.alokasiWaktu ||
+    id.prediksi_alokasi_waktu ||
+    (meta.jpPerMinggu ? `${meta.jpPerMinggu} JP/minggu` : "-");
 
   const rubrikList =
     Array.isArray(lamp.rubrik_penilaian) && lamp.rubrik_penilaian.length
@@ -155,6 +351,11 @@ function renderPPMTemplate(data, meta) {
           },
         ];
 
+  const tujuanList = toLineList(meta.tujuanPembelajaran).length
+    ? toLineList(meta.tujuanPembelajaran)
+    : desain.tujuan_pembelajaran;
+  const cpText = meta.cpElemen || desain.capaian_pembelajaran;
+
   return `
 <div class="ppm-locked-doc" style="font-family:Arial,sans-serif; color:#000;">
   <div style="text-align:center; margin-bottom:12px;">
@@ -164,15 +365,9 @@ function renderPPMTemplate(data, meta) {
   </div>
 
   <table style="${tblStyle}">
-    <colgroup>
-      <col style="width:18%;" /><col style="width:27%;" /><col style="width:55%;" />
-    </colgroup>
+    <colgroup><col style="width:18%;" /><col style="width:27%;" /><col style="width:55%;" /></colgroup>
     <tbody>
-      <tr>
-        <td rowspan="10" style="${tdLabel}">Identitas</td>
-        <td style="${tdBase}">Nama Penyusun</td>
-        <td style="${tdBase}">: ${esc(meta.namaPenyusun || "-")}</td>
-      </tr>
+      <tr><td rowspan="10" style="${tdLabel}">Identitas</td><td style="${tdBase}">Nama Penyusun</td><td style="${tdBase}">: ${esc(meta.namaPenyusun || "-")}</td></tr>
       <tr><td style="${tdBase}">Satuan Pendidikan</td><td style="${tdBase}">: ${esc(satuanPendidikan || "-")}</td></tr>
       <tr><td style="${tdBase}">Bidang Keahlian</td><td style="${tdBase}">: ${esc(meta.bidangKeahlian || id.bidang_keahlian || "-")}</td></tr>
       <tr><td style="${tdBase}">Program Keahlian</td><td style="${tdBase}">: ${esc(meta.programKeahlian || id.program_keahlian || "-")}</td></tr>
@@ -180,20 +375,15 @@ function renderPPMTemplate(data, meta) {
       <tr><td style="${tdBase}">Kelas / Fase</td><td style="${tdBase}">: ${esc(kelasFase)}</td></tr>
       <tr><td style="${tdBase}">Mata Pelajaran</td><td style="${tdBase}">: ${esc(meta.mapel || "-")}</td></tr>
       <tr><td style="${tdBase}">Aspek IPAS</td><td style="${tdBase}">: ${esc(meta.aspekIpas || id.aspek_ipas || "-")}</td></tr>
-      <tr><td style="${tdBase}">Tema/Projek</td><td style="${tdBase}">: ${esc(judulTema)}</td></tr>
+      <tr><td style="${tdBase}">Tema/Projek${meta.kodeTP ? ` (${esc(meta.kodeTP)})` : ""}</td><td style="${tdBase}">: ${esc(judulTema)}</td></tr>
       <tr><td style="${tdBase}">Prediksi Alokasi Waktu</td><td style="${tdBase}">: ${esc(alokasiDisplay)}</td></tr>
     </tbody>
   </table>
 
   <table style="${tblStyle}">
-    <colgroup>
-      <col style="width:18%;" /><col style="width:41%;" /><col style="width:41%;" />
-    </colgroup>
+    <colgroup><col style="width:18%;" /><col style="width:41%;" /><col style="width:41%;" /></colgroup>
     <tbody>
-      <tr>
-        <td rowspan="7" style="${tdLabel}">Identifikasi</td>
-        <td colspan="2" style="${tdBase}"><strong>Peserta Didik:</strong><br />${formatText(ident.peserta_didik)}</td>
-      </tr>
+      <tr><td rowspan="7" style="${tdLabel}">Identifikasi</td><td colspan="2" style="${tdBase}"><strong>Peserta Didik:</strong><br />${formatText(ident.peserta_didik)}</td></tr>
       <tr><td colspan="2" style="${tdBase}"><strong>Materi Pelajaran:</strong><br />${formatText(ident.materi_pelajaran)}</td></tr>
       <tr>
         <td colspan="2" style="${tdBase}">
@@ -224,12 +414,9 @@ function renderPPMTemplate(data, meta) {
   <table style="${tblStyle}">
     <colgroup><col style="width:18%;" /><col style="width:82%;" /></colgroup>
     <tbody>
-      <tr>
-        <td rowspan="8" style="${tdLabel}">Desain Pembelajaran</td>
-        <td style="${tdBase}"><strong>Capaian Pembelajaran:</strong><br />${formatText(desain.capaian_pembelajaran)}</td>
-      </tr>
+      <tr><td rowspan="8" style="${tdLabel}">Desain Pembelajaran</td><td style="${tdBase}"><strong>Capaian Pembelajaran:</strong><br />${formatText(cpText)}</td></tr>
       <tr><td style="${tdBase}"><strong>Lintas Disiplin Ilmu:</strong><br />${formatText(desain.lintas_disiplin_ilmu)}</td></tr>
-      <tr><td style="${tdBase}"><strong>Tujuan Pembelajaran:</strong>${renderOrderedList(desain.tujuan_pembelajaran)}</td></tr>
+      <tr><td style="${tdBase}"><strong>Tujuan Pembelajaran:</strong>${renderOrderedList(tujuanList)}</td></tr>
       <tr><td style="${tdBase}"><strong>Topik Pembelajaran:</strong><br />${formatText(desain.topik_pembelajaran)}</td></tr>
       <tr><td style="${tdBase}"><strong>Praktik Pedagogis:</strong><br />${formatText(desain.praktik_pedagogis)}</td></tr>
       <tr><td style="${tdBase}"><strong>Kemitraan Pembelajaran:</strong><br />${formatText(desain.kemitraan_pembelajaran)}</td></tr>
@@ -242,15 +429,9 @@ function renderPPMTemplate(data, meta) {
     <colgroup><col style="width:18%;" /><col style="width:66%;" /><col style="width:9%;" /><col style="width:7%;" /></colgroup>
     <tbody>
       <tr><th colspan="4" style="${thBar}">Langkah-Langkah Pembelajaran</th></tr>
+      <tr><td rowspan="8" style="${tdLabel}">Pengalaman Belajar</td><td colspan="3" style="${tdSubBar}">AWAL</td></tr>
       <tr>
-        <td rowspan="8" style="${tdLabel}">Pengalaman Belajar</td>
-        <td colspan="3" style="${tdSubBar}">AWAL</td>
-      </tr>
-      <tr>
-        <td style="${tdBase}">
-          <em>(Prinsip: ${esc(pb?.awal?.prinsip || "berkesadaran, bermakna, menggembirakan")})</em>
-          ${renderOrderedList(pb?.awal?.kegiatan)}
-        </td>
+        <td style="${tdBase}"><em>(Prinsip: ${esc(pb?.awal?.prinsip || "berkesadaran, bermakna, menggembirakan")})</em>${renderOrderedList(pb?.awal?.kegiatan)}</td>
         <td style="${tdBase} text-align:center;">${formatMenit(pb?.awal?.menit)}</td>
         <td style="${tdBase} text-align:center;">mnt</td>
       </tr>
@@ -263,35 +444,23 @@ function renderPPMTemplate(data, meta) {
         </td>
       </tr>
       <tr>
-        <td style="${tdBase}">
-          <strong>Memahami</strong> <em>(Prinsip: ${esc(inti?.memahami?.prinsip || "berkesadaran, bermakna")})</em>
-          ${renderOrderedList(inti?.memahami?.kegiatan)}
-        </td>
+        <td style="${tdBase}"><strong>Memahami</strong> <em>(Prinsip: ${esc(inti?.memahami?.prinsip || "berkesadaran, bermakna")})</em>${renderOrderedList(inti?.memahami?.kegiatan)}</td>
         <td style="${tdBase} text-align:center;">${formatMenit(inti?.memahami?.menit)}</td>
         <td style="${tdBase} text-align:center;">mnt</td>
       </tr>
       <tr>
-        <td style="${tdBase}">
-          <strong>Mengaplikasi</strong> <em>(Prinsip: ${esc(inti?.mengaplikasi?.prinsip || "bermakna, menggembirakan")})</em>
-          ${renderOrderedList(inti?.mengaplikasi?.kegiatan)}
-        </td>
+        <td style="${tdBase}"><strong>Mengaplikasi</strong> <em>(Prinsip: ${esc(inti?.mengaplikasi?.prinsip || "bermakna, menggembirakan")})</em>${renderOrderedList(inti?.mengaplikasi?.kegiatan)}</td>
         <td style="${tdBase} text-align:center;">${formatMenit(inti?.mengaplikasi?.menit)}</td>
         <td style="${tdBase} text-align:center;">mnt</td>
       </tr>
       <tr>
-        <td style="${tdBase}">
-          <strong>Merefleksi</strong> <em>(Prinsip: ${esc(inti?.merefleksi?.prinsip || "berkesadaran, bermakna")})</em>
-          ${renderOrderedList(inti?.merefleksi?.kegiatan)}
-        </td>
+        <td style="${tdBase}"><strong>Merefleksi</strong> <em>(Prinsip: ${esc(inti?.merefleksi?.prinsip || "berkesadaran, bermakna")})</em>${renderOrderedList(inti?.merefleksi?.kegiatan)}</td>
         <td style="${tdBase} text-align:center;">${formatMenit(inti?.merefleksi?.menit)}</td>
         <td style="${tdBase} text-align:center;">mnt</td>
       </tr>
       <tr><td colspan="3" style="${tdSubBar}">PENUTUP</td></tr>
       <tr>
-        <td style="${tdBase}">
-          <em>(Prinsip: ${esc(pb?.penutup?.prinsip || "berkesadaran, bermakna, menggembirakan")})</em>
-          ${renderOrderedList(pb?.penutup?.kegiatan)}
-        </td>
+        <td style="${tdBase}"><em>(Prinsip: ${esc(pb?.penutup?.prinsip || "berkesadaran, bermakna, menggembirakan")})</em>${renderOrderedList(pb?.penutup?.kegiatan)}</td>
         <td style="${tdBase} text-align:center;">${formatMenit(pb?.penutup?.menit)}</td>
         <td style="${tdBase} text-align:center;">mnt</td>
       </tr>
@@ -301,10 +470,7 @@ function renderPPMTemplate(data, meta) {
   <table style="${tblStyle}">
     <colgroup><col style="width:18%;" /><col style="width:82%;" /></colgroup>
     <tbody>
-      <tr>
-        <td rowspan="3" style="${tdLabel}">Asesmen Pembelajaran</td>
-        <td style="${tdBase}"><strong>Asesmen pada Awal Pembelajaran:</strong><br />${formatText(ases.awal)}</td>
-      </tr>
+      <tr><td rowspan="3" style="${tdLabel}">Asesmen Pembelajaran</td><td style="${tdBase}"><strong>Asesmen pada Awal Pembelajaran:</strong><br />${formatText(ases.awal)}</td></tr>
       <tr><td style="${tdBase}"><strong>Asesmen pada Proses Pembelajaran:</strong><br />${formatText(ases.proses)}</td></tr>
       <tr><td style="${tdBase}"><strong>Asesmen pada Akhir Pembelajaran:</strong><br />${formatText(ases.akhir)}</td></tr>
     </tbody>
@@ -342,8 +508,7 @@ function renderPPMTemplate(data, meta) {
       <tbody>
         ${rubrikList
           .map(
-            (r) => `
-        <tr>
+            (r) => `<tr>
           <td style="${tdBase}"><strong>${formatText(r.kriteria)}</strong></td>
           <td style="${tdBase}">${formatText(r.skor_4)}</td>
           <td style="${tdBase}">${formatText(r.skor_3)}</td>
@@ -360,9 +525,9 @@ function renderPPMTemplate(data, meta) {
 </div>`.trim();
 }
 
-// =========================================================================
-// TEMPLATE TERKUNCI 2: PROTA & PROMES (FORMAT FIX)
-// =========================================================================
+// =============================================================================
+// TEMPLATE TERKUNCI 2: PROTA & PROMES (MENDUKUNG daftarTP ARRAY & daftarATP TEKS)
+// =============================================================================
 const DEFAULT_MONTHS_GANJIL = [
   { nama: "Juli", jumlah_pekan: 4, pekan_tidak_efektif: [1, 2, 3], keterangan: "Libur Kenaikan Kelas & MPLS" },
   { nama: "Agustus", jumlah_pekan: 4, pekan_tidak_efektif: [], keterangan: "" },
@@ -406,57 +571,112 @@ function parseDaftarATP(daftarATPText, defaultJp) {
   return result;
 }
 
+function normalizeInputTPs(daftarTP, daftarATP, defaultJp) {
+  let rawArr = null;
+  if (Array.isArray(daftarTP) && daftarTP.length) {
+    rawArr = daftarTP;
+  } else if (typeof daftarTP === "string" && daftarTP.trim().startsWith("[")) {
+    try {
+      const parsed = JSON.parse(daftarTP);
+      if (Array.isArray(parsed) && parsed.length) rawArr = parsed;
+    } catch {
+      rawArr = null;
+    }
+  }
+
+  if (rawArr) {
+    return rawArr.map((t, i) => ({
+      id: t.id ?? null,
+      kode_tp: String(t.kode_tp || t.kodeTP || `TP-${String(i + 1).padStart(2, "0")}`).trim(),
+      semester: String(t.semester || "").toLowerCase() === "genap" ? "Genap" : "Ganjil",
+      elemen: String(t.elemen || "-").trim(),
+      tujuan_pembelajaran: String(t.tujuan_pembelajaran || t.tujuanPembelajaran || t.tp || "-").trim(),
+      topik_materi: String(t.topik_materi || t.topikMateri || t.materi || "-").trim(),
+      alokasi_jp: Math.max(1, Number(t.alokasi_jp ?? t.alokasiJP ?? defaultJp) || 4),
+    }));
+  }
+
+  if (typeof daftarTP === "string" && daftarTP.trim()) {
+    const parsedFromTP = parseDaftarATP(daftarTP, defaultJp);
+    if (parsedFromTP.length) return parsedFromTP;
+  }
+
+  return parseDaftarATP(daftarATP, defaultJp);
+}
+
 function normalizeMonths(rawMonths, defaults) {
   return defaults.map((def, idx) => {
     const found = Array.isArray(rawMonths)
-      ? rawMonths.find((m) => String(m?.nama || "").toLowerCase().startsWith(def.nama.toLowerCase().slice(0, 3))) || rawMonths[idx]
+      ? rawMonths.find((m) =>
+          String(m?.nama || "").toLowerCase().startsWith(def.nama.toLowerCase().slice(0, 3))
+        ) || rawMonths[idx]
       : null;
+
     const jumlahPekanRaw = Number(found?.jumlah_pekan);
     const jumlah_pekan = jumlahPekanRaw === 5 ? 5 : jumlahPekanRaw === 4 ? 4 : def.jumlah_pekan;
-    const rawNonEff = Array.isArray(found?.pekan_tidak_efektif) ? found.pekan_tidak_efektif : def.pekan_tidak_efektif;
-    const pekan_tidak_efektif = [...new Set(
-      rawNonEff.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 1 && n <= jumlah_pekan)
-    )].sort((a, b) => a - b);
-    return { nama: def.nama, jumlah_pekan, pekan_tidak_efektif, keterangan: String(found?.keterangan ?? def.keterangan ?? "").trim() };
+    const rawNonEff = Array.isArray(found?.pekan_tidak_efektif)
+      ? found.pekan_tidak_efektif
+      : def.pekan_tidak_efektif;
+
+    const pekan_tidak_efektif = [
+      ...new Set(
+        rawNonEff
+          .map((n) => Number(n))
+          .filter((n) => Number.isInteger(n) && n >= 1 && n <= jumlah_pekan)
+      ),
+    ].sort((a, b) => a - b);
+
+    return {
+      nama: def.nama,
+      jumlah_pekan,
+      pekan_tidak_efektif,
+      keterangan: String(found?.keterangan ?? def.keterangan ?? "").trim(),
+    };
   });
 }
 
-function buildSemesterSchedule(tpItems, months, jpPerMinggu) {
+function buildSemesterSchedule(tpItems, months, jpPerMinggu, jpPerPertemuan) {
   const jpMinggu = Math.max(1, Number(jpPerMinggu) || 2);
+  const jpPert = Math.max(1, Number(jpPerPertemuan) || jpMinggu);
   const totalPekan = months.reduce((s, m) => s + m.jumlah_pekan, 0);
+
   const effectiveSlots = [];
   months.forEach((m, mIdx) => {
     const nonEffSet = new Set(m.pekan_tidak_efektif);
     for (let w = 1; w <= m.jumlah_pekan; w++) {
-      if (!nonEffSet.has(w)) effectiveSlots.push({ mIdx, weekNum: w });
+      if (!nonEffSet.has(w)) effectiveSlots.push({ mIdx, weekNum: w, bulan: m.nama });
     }
   });
+
   const pekanEfektif = effectiveSlots.length;
   const pekanTidakEfektif = totalPekan - pekanEfektif;
   const kapasitasKBM = pekanEfektif * jpMinggu;
+
   const adjusted = tpItems.map((tp) => ({
     ...tp,
     awal_jp: Math.max(1, Number(tp.alokasi_jp) || jpMinggu),
     final_jp: Math.max(1, Number(tp.alokasi_jp) || jpMinggu),
     selisih_jp: 0,
   }));
+
   const kebutuhanAwal = adjusted.reduce((s, t) => s + t.awal_jp, 0);
 
   if (adjusted.length > 0 && kapasitasKBM > 0 && kebutuhanAwal > kapasitasKBM) {
     if (adjusted.length <= pekanEfektif) {
       const weeksArr = adjusted.map((t) => Math.max(1, Math.round(t.awal_jp / jpMinggu)));
       let sumWeeks = weeksArr.reduce((s, w) => s + w, 0);
-      if (sumWeeks > pekanEfektif) {
-        while (sumWeeks > pekanEfektif) {
-          let cutIdx = -1;
-          let maxW = 1;
-          for (let i = weeksArr.length - 1; i >= 0; i--) {
-            if (weeksArr[i] > maxW) { maxW = weeksArr[i]; cutIdx = i; }
+      while (sumWeeks > pekanEfektif) {
+        let cutIdx = -1;
+        let maxW = 1;
+        for (let i = weeksArr.length - 1; i >= 0; i--) {
+          if (weeksArr[i] > maxW) {
+            maxW = weeksArr[i];
+            cutIdx = i;
           }
-          if (cutIdx === -1) break;
-          weeksArr[cutIdx] -= 1;
-          sumWeeks -= 1;
         }
+        if (cutIdx === -1) break;
+        weeksArr[cutIdx] -= 1;
+        sumWeeks -= 1;
       }
       adjusted.forEach((t, i) => {
         t.final_jp = weeksArr[i] * jpMinggu;
@@ -477,21 +697,29 @@ function buildSemesterSchedule(tpItems, months, jpPerMinggu) {
   const remaining = effectiveSlots.map(() => jpMinggu);
   let slotIdx = 0;
   let terjadwal = 0;
+
   const scheduledTPs = adjusted.map((tp) => {
     const grid = months.map(() => ({}));
+    const distribusi = [];
     let need = tp.final_jp;
     while (need > 0 && slotIdx < effectiveSlots.length) {
       const take = Math.min(need, remaining[slotIdx]);
       if (take > 0) {
         const slot = effectiveSlots[slotIdx];
         grid[slot.mIdx][slot.weekNum] = (grid[slot.mIdx][slot.weekNum] || 0) + take;
+        distribusi.push({ bulan: slot.bulan, minggu: slot.weekNum, jp: take });
         need -= take;
         remaining[slotIdx] -= take;
         terjadwal += take;
       }
       if (remaining[slotIdx] <= 0) slotIdx++;
     }
-    return { ...tp, pertemuan: Math.max(1, Math.ceil(tp.final_jp / jpMinggu)), grid };
+    return {
+      ...tp,
+      pertemuan: Math.max(1, Math.ceil(tp.final_jp / jpPert)),
+      grid,
+      distribusi,
+    };
   });
 
   const nonEffNotes = months
@@ -502,15 +730,55 @@ function buildSemesterSchedule(tpItems, months, jpPerMinggu) {
   return { months, totalPekan, pekanEfektif, pekanTidakEfektif, kapasitasKBM, kebutuhanAwal, terjadwal, tps: scheduledTPs, nonEffNotes };
 }
 
+function buildProsemMap(ganjilSched, genapSched, showGanjil, showGenap) {
+  const byKodeTP = {};
+  const addItems = (sched, semLabel) => {
+    sched.tps.forEach((tp) => {
+      byKodeTP[tp.kode_tp] = {
+        kode_tp: tp.kode_tp,
+        semester: semLabel,
+        awal_jp: tp.awal_jp,
+        final_jp: tp.final_jp,
+        selisih_jp: tp.selisih_jp,
+        pertemuan: tp.pertemuan,
+        distribusi: tp.distribusi,
+      };
+    });
+  };
+  if (showGanjil) addItems(ganjilSched, "Ganjil");
+  if (showGenap) addItems(genapSched, "Genap");
+
+  const pack = (s) => ({
+    totalPekan: s.totalPekan,
+    pekanEfektif: s.pekanEfektif,
+    pekanTidakEfektif: s.pekanTidakEfektif,
+    kapasitasKBM: s.kapasitasKBM,
+    kebutuhanAwal: s.kebutuhanAwal,
+    terjadwal: s.terjadwal,
+    months: s.months,
+  });
+
+  return {
+    ganjil: showGanjil ? pack(ganjilSched) : null,
+    genap: showGenap ? pack(genapSched) : null,
+    byKodeTP,
+  };
+}
+
 function renderPromesMatrixBlock(sectionTitle, sched, jpMinggu) {
   const thStyle =
     "border:1px solid #64748b; background-color:#e2e8f0; color:#0f172a; font-weight:bold; text-align:center; vertical-align:middle; padding:3px 2px; font-size:7.5pt;";
   const tdStyle =
     "border:1px solid #94a3b8; vertical-align:middle; padding:4px 3px; font-size:7.8pt; color:#0f172a;";
   const weekWidth = (64 / Math.max(1, sched.totalPekan)).toFixed(2);
+
   const monthHeaders = sched.months
-    .map((m) => `<th colspan="${m.jumlah_pekan}" style="${thStyle} width:${(Number(weekWidth) * m.jumlah_pekan).toFixed(2)}%;">${esc(m.nama)}</th>`)
+    .map(
+      (m) =>
+        `<th colspan="${m.jumlah_pekan}" style="${thStyle} width:${(Number(weekWidth) * m.jumlah_pekan).toFixed(2)}%;">${esc(m.nama)}</th>`
+    )
     .join("");
+
   const weekSubHeaders = sched.months
     .map((m) => {
       let cols = "";
@@ -520,15 +788,18 @@ function renderPromesMatrixBlock(sectionTitle, sched, jpMinggu) {
       return cols;
     })
     .join("");
+
   const bodyRows = sched.tps.length
     ? sched.tps
         .map((tp, idx) => {
+          // Escape seluruh nilai teks TP/elemen/materi agar bebas XSS dan tag rusak
           const labelMateri =
             tp.elemen && tp.elemen !== "-" && tp.topik_materi && tp.topik_materi !== "-"
-              ? `${tp.elemen} &mdash; ${tp.topik_materi}`
+              ? `${esc(tp.elemen)} &mdash; ${esc(tp.topik_materi)}`
               : tp.topik_materi && tp.topik_materi !== "-"
-              ? tp.topik_materi
-              : tp.tujuan_pembelajaran;
+              ? esc(tp.topik_materi)
+              : esc(tp.tujuan_pembelajaran);
+
           const weekCells = sched.months
             .map((m, mIdx) => {
               const nonEffSet = new Set(m.pekan_tidak_efektif);
@@ -545,20 +816,35 @@ function renderPromesMatrixBlock(sectionTitle, sched, jpMinggu) {
               return cells;
             })
             .join("");
-          return `<tr><td style="${tdStyle} text-align:center; width:3%;">${idx + 1}</td><td style="${tdStyle} text-align:left; vertical-align:top; width:26.5%; padding:4px 5px; line-height:1.3;"><strong>[${esc(tp.kode_tp)}]</strong> ${labelMateri}</td><td style="${tdStyle} text-align:center; font-weight:bold; width:6.5%;">${tp.final_jp} JP</td>${weekCells}</tr>`;
+
+          return `<tr>
+          <td style="${tdStyle} text-align:center; width:3%;">${idx + 1}</td>
+          <td style="${tdStyle} text-align:left; vertical-align:top; width:26.5%; padding:4px 5px; line-height:1.3;"><strong>[${esc(tp.kode_tp)}]</strong> ${labelMateri}</td>
+          <td style="${tdStyle} text-align:center; font-weight:bold; width:6.5%;">${tp.final_jp} JP</td>
+          ${weekCells}
+        </tr>`;
         })
         .join("")
     : `<tr><td colspan="${3 + sched.totalPekan}" style="${tdStyle} text-align:center; padding:10px; color:#64748b;">Belum ada Tujuan Pembelajaran untuk semester ini.</td></tr>`;
 
-  return `
-  <div style="margin-top:14px;">
+  return `<div style="margin-top:14px;">
     <h4 style="margin:0 0 3px 0; font-family:'Times New Roman',serif; font-size:10.5pt; font-weight:bold; text-transform:uppercase; color:#0f172a;">${esc(sectionTitle)}</h4>
     <p style="margin:0 0 6px 0; font-family:'Times New Roman',serif; font-size:8.5pt; color:#334155; text-align:center;">
-      Total Pekan: <strong>${sched.totalPekan} mgg</strong> | Pekan Efektif: <strong>${sched.pekanEfektif} mgg</strong> | Pekan Tidak Efektif: <strong>${sched.pekanTidakEfektif} mgg</strong> | Kapasitas KBM: <strong>${sched.kapasitasKBM} JP</strong> (${sched.pekanEfektif} &times; ${jpMinggu} JP) | Kebutuhan TP Awal: <strong>${sched.kebutuhanAwal} JP</strong> | Terjadwal: <strong>${sched.terjadwal} JP</strong>
+      Total Pekan: <strong>${sched.totalPekan} mgg</strong> |
+      Pekan Efektif: <strong>${sched.pekanEfektif} mgg</strong> |
+      Pekan Tidak Efektif: <strong>${sched.pekanTidakEfektif} mgg</strong> |
+      Kapasitas KBM: <strong>${sched.kapasitasKBM} JP</strong> (${sched.pekanEfektif} &times; ${jpMinggu} JP) |
+      Kebutuhan TP Awal: <strong>${sched.kebutuhanAwal} JP</strong> |
+      Terjadwal: <strong>${sched.terjadwal} JP</strong>
     </p>
     <table style="width:100%; border-collapse:collapse; table-layout:fixed; margin:0 0 4px 0; font-family:'Times New Roman',serif;">
       <thead>
-        <tr><th rowspan="2" style="${thStyle} width:3%;">No</th><th rowspan="2" style="${thStyle} width:26.5%;">Tujuan Pembelajaran / Materi &amp; Kegiatan</th><th rowspan="2" style="${thStyle} width:6.5%;">Alokasi</th>${monthHeaders}</tr>
+        <tr>
+          <th rowspan="2" style="${thStyle} width:3%;">No</th>
+          <th rowspan="2" style="${thStyle} width:26.5%;">Tujuan Pembelajaran / Materi &amp; Kegiatan</th>
+          <th rowspan="2" style="${thStyle} width:6.5%;">Alokasi</th>
+          ${monthHeaders}
+        </tr>
         <tr>${weekSubHeaders}</tr>
       </thead>
       <tbody>${bodyRows}</tbody>
@@ -571,41 +857,54 @@ function renderPromesMatrixBlock(sectionTitle, sched, jpMinggu) {
 
 function renderProtaPromesTemplate({ meta, ganjilSched, genapSched, showGanjil, showGenap }) {
   const jpMinggu = Math.max(1, Number(meta.jpPerMinggu) || 2);
+  const jpPert = Math.max(1, Number(meta.jpPerPertemuan) || jpMinggu);
+  const unitPert = jpPert !== jpMinggu ? "pert" : "mgg";
+
   const protaTPs = [
     ...(showGanjil ? ganjilSched.tps.map((t) => ({ ...t, semester: "Ganjil" })) : []),
     ...(showGenap ? genapSched.tps.map((t) => ({ ...t, semester: "Genap" })) : []),
   ];
+
   const totalProtaJP = protaTPs.reduce((s, t) => s + t.final_jp, 0);
-  const totalProtaMgg = protaTPs.reduce((s, t) => s + t.pertemuan, 0);
-  const thProta = "border:1px solid #64748b; background-color:#e2e8f0; color:#0f172a; font-weight:bold; text-align:center; vertical-align:middle; padding:5px 4px; font-size:8.5pt;";
-  const tdProta = "border:1px solid #94a3b8; vertical-align:top; padding:5px 6px; font-size:8.5pt; color:#0f172a; line-height:1.35;";
+  const totalProtaPert = protaTPs.reduce((s, t) => s + t.pertemuan, 0);
+
+  const thProta =
+    "border:1px solid #64748b; background-color:#e2e8f0; color:#0f172a; font-weight:bold; text-align:center; vertical-align:middle; padding:5px 4px; font-size:8.5pt;";
+  const tdProta =
+    "border:1px solid #94a3b8; vertical-align:top; padding:5px 6px; font-size:8.5pt; color:#0f172a; line-height:1.35;";
 
   const protaRows = protaTPs.length
     ? protaTPs
         .map(
-          (tp, idx) => `
-      <tr>
+          (tp, idx) => `<tr>
         <td style="${tdProta} text-align:center; width:4%;">${idx + 1}</td>
         <td style="${tdProta} text-align:center; width:8.5%;">${esc(tp.semester)}</td>
         <td style="${tdProta} text-align:left; width:42.5%;"><strong>[${esc(tp.kode_tp)}]</strong> ${esc(tp.tujuan_pembelajaran)}</td>
         <td style="${tdProta} text-align:left; width:26%;">${esc(tp.topik_materi)}</td>
         <td style="${tdProta} text-align:center; width:10%;"><strong>${tp.final_jp} JP</strong>${tp.selisih_jp < 0 ? `<br /><span style="font-size:7pt; color:#0284c7;">${tp.selisih_jp} JP (awal ${tp.awal_jp} JP)</span>` : ""}</td>
-        <td style="${tdProta} text-align:center; width:9%;">${tp.pertemuan} mgg</td>
+        <td style="${tdProta} text-align:center; width:9%;">${tp.pertemuan} ${unitPert}</td>
       </tr>`
         )
         .join("")
     : `<tr><td colspan="6" style="${tdProta} text-align:center; padding:10px; color:#64748b;">Belum ada Tujuan Pembelajaran untuk ditampilkan.</td></tr>`;
 
   const promesBlocks = [];
-  if (showGanjil) promesBlocks.push(renderPromesMatrixBlock("II. PROGRAM SEMESTER (PROMES) — SEMESTER GANJIL (JULI – DESEMBER)", ganjilSched, jpMinggu));
-  if (showGenap) promesBlocks.push(renderPromesMatrixBlock(`${showGanjil ? "III" : "II"}. PROGRAM SEMESTER (PROMES) — SEMESTER GENAP (JANUARI – JUNI)`, genapSched, jpMinggu));
+  if (showGanjil) {
+    promesBlocks.push(renderPromesMatrixBlock("II. PROGRAM SEMESTER (PROMES) — SEMESTER GANJIL (JULI – DESEMBER)", ganjilSched, jpMinggu));
+  }
+  if (showGenap) {
+    const nomorPromes = showGanjil ? "III" : "II";
+    promesBlocks.push(renderPromesMatrixBlock(`${nomorPromes}. PROGRAM SEMESTER (PROMES) — SEMESTER GENAP (JANUARI – JUNI)`, genapSched, jpMinggu));
+  }
 
-  return `
-<div class="prota-promes-locked-doc" style="font-family:'Times New Roman',serif; color:#0f172a;">
+  return `<div class="prota-promes-locked-doc" style="font-family:'Times New Roman',serif; color:#0f172a;">
   <div style="text-align:center; margin-bottom:10px;">
     <h3 style="margin:0 0 3px 0; font-size:12.5pt; font-weight:bold; text-transform:uppercase; color:#0f172a;">PROGRAM TAHUNAN &amp; PROGRAM SEMESTER</h3>
     <p style="margin:0; font-size:9pt; color:#1e293b;">
-      Mata Pelajaran: <strong>${esc(meta.mapel || "-")}</strong> | Fase/Kelas: <strong>${esc(meta.fase || "-")} / ${esc(meta.kelas || "-")}</strong> | Alokasi Input Pengajar: <strong>${jpMinggu} JP/minggu</strong> | TA <strong>${esc(meta.tahunAjaran || "2026/2027")}</strong>
+      Mata Pelajaran: <strong>${esc(meta.mapel || "-")}</strong> |
+      Fase/Kelas: <strong>${esc(meta.fase || "-")} / ${esc(meta.kelas || "-")}</strong> |
+      Alokasi: <strong>${jpMinggu} JP/minggu</strong>${jpPert !== jpMinggu ? ` (${jpPert} JP/pertemuan)` : ""} |
+      TA <strong>${esc(meta.tahunAjaran || "2026/2027")}</strong>
     </p>
   </div>
   <h4 style="margin:8px 0 5px 0; font-size:10.5pt; font-weight:bold; text-transform:uppercase; color:#0f172a;">I. PROGRAM TAHUNAN (PROTA)</h4>
@@ -613,7 +912,9 @@ function renderProtaPromesTemplate({ meta, ganjilSched, genapSched, showGanjil, 
     <colgroup><col style="width:4%;" /><col style="width:8.5%;" /><col style="width:42.5%;" /><col style="width:26%;" /><col style="width:10%;" /><col style="width:9%;" /></colgroup>
     <thead>
       <tr>
-        <th style="${thProta} width:4%;">No</th><th style="${thProta} width:8.5%;">Semester</th><th style="${thProta} width:42.5%;">Kode &amp; Tujuan Pembelajaran (TP)</th><th style="${thProta} width:26%;">Materi Pokok</th><th style="${thProta} width:10%;">Alokasi (JP)</th><th style="${thProta} width:9%;">Pertemuan</th>
+        <th style="${thProta} width:4%;">No</th><th style="${thProta} width:8.5%;">Semester</th>
+        <th style="${thProta} width:42.5%;">Kode &amp; Tujuan Pembelajaran (TP)</th><th style="${thProta} width:26%;">Materi Pokok</th>
+        <th style="${thProta} width:10%;">Alokasi (JP)</th><th style="${thProta} width:9%;">Pertemuan</th>
       </tr>
     </thead>
     <tbody>
@@ -621,7 +922,7 @@ function renderProtaPromesTemplate({ meta, ganjilSched, genapSched, showGanjil, 
       <tr>
         <td colspan="4" style="${tdProta} text-align:right; font-weight:bold; background-color:#f8fafc;">Total Alokasi Waktu</td>
         <td style="${tdProta} text-align:center; font-weight:bold; background-color:#f8fafc;">${totalProtaJP} JP</td>
-        <td style="${tdProta} text-align:center; font-weight:bold; background-color:#f8fafc;">${totalProtaMgg} mgg</td>
+        <td style="${tdProta} text-align:center; font-weight:bold; background-color:#f8fafc;">${totalProtaPert} ${unitPert}</td>
       </tr>
     </tbody>
   </table>
@@ -629,452 +930,276 @@ function renderProtaPromesTemplate({ meta, ganjilSched, genapSched, showGanjil, 
 </div>`.trim();
 }
 
-// =========================================================================
-// TEMPLATE TERKUNCI 3: LKPD (TAHAP 7 — DUKUNG ALL TP & SEMESTER)
-// =========================================================================
-function renderLKPDTemplate(data, meta) {
-  const tbl = "width:100%; border-collapse:collapse; table-layout:fixed; margin:6px 0 10px 0; font-family:Arial,sans-serif; font-size:10pt; color:#000; line-height:1.4;";
-  const td = "border:1px solid #000; padding:6px 8px; vertical-align:top; text-align:left;";
-  const th = "border:1px solid #000; padding:6px 8px; background-color:#e2e8f0; font-weight:bold; text-align:center; vertical-align:middle;";
+// =============================================================================
+// TEMPLATE TERKUNCI 3: ASESMEN (PG, BENAR/SALAH, URAIAN + EXAMVIEW TXT)
+// =============================================================================
+function renderAsesmenTemplate(parsed, meta) {
+  const letters = ["A", "B", "C", "D", "E"];
+  const pgList = (Array.isArray(parsed?.pilihan_ganda) ? parsed.pilihan_ganda : []).map((s, idx) => ({
+    no: idx + 1,
+    kode_tp: String(s.kode_tp || meta.cakupanTP || "").trim(),
+    level: String(s.level || "").trim(),
+    pertanyaan: String(s.pertanyaan || "").trim(),
+    opsi: (Array.isArray(s.opsi) ? s.opsi : []).slice(0, 5).map(cleanOptionText),
+    kunci: cleanAnswerKey(s.kunci, "PG"),
+    pembahasan: String(s.pembahasan || "").trim(),
+  }));
 
-  const tpList = Array.isArray(meta.daftarTP) ? meta.daftarTP : [];
-  const tpLabelHtml = tpList.length
-    ? `<ol style="margin:2px 0 0 18px; padding:0;">${tpList
-        .map((t) => `<li style="margin-bottom:2px;"><strong>[${esc(t.kode_tp || "TP")}]</strong> ${esc(t.tujuan_pembelajaran || "-")} <em>(${esc(t.topik_materi || "-")})</em></li>`)
-        .join("")}</ol>`
-    : formatText(data?.tujuan_pembelajaran);
+  const bsList = (Array.isArray(parsed?.benar_salah) ? parsed.benar_salah : []).map((s, idx) => ({
+    no: idx + 1,
+    kode_tp: String(s.kode_tp || meta.cakupanTP || "").trim(),
+    level: String(s.level || "").trim(),
+    pernyataan: String(s.pernyataan || s.pertanyaan || "").trim(),
+    kunci: cleanAnswerKey(s.kunci, "BENAR_SALAH"),
+    pembahasan: String(s.pembahasan || "").trim(),
+  }));
 
-  const cakupanText =
-    meta.cakupanTP === "ALL_TP"
-      ? `Seluruh TP Semester ${meta.semester || "Ganjil"} (${tpList.length || "sesuai CP"} TP)`
-      : tpList[0]
-      ? `[${tpList[0].kode_tp}] ${tpList[0].topik_materi || tpList[0].tujuan_pembelajaran}`
-      : meta.topik || "Sesuai CP Mapel";
+  const uraianList = (Array.isArray(parsed?.uraian) ? parsed.uraian : []).map((s, idx) => ({
+    no: idx + 1,
+    kode_tp: String(s.kode_tp || meta.cakupanTP || "").trim(),
+    level: String(s.level || "").trim(),
+    pertanyaan: String(s.pertanyaan || "").trim(),
+    kunci: cleanAnswerKey(s.kunci || s.rubrik_jawaban, "URAIAN"),
+    skor: Number(s.skor) || 10,
+  }));
 
-  const aktivitas = Array.isArray(data?.aktivitas_siswa) ? data.aktivitas_siswa : [];
-  const rubrik = Array.isArray(data?.rubrik_lkpd) ? data.rubrik_lkpd : [];
+  const kisiList = Array.isArray(parsed?.kisi_kisi) ? parsed.kisi_kisi : [];
 
-  return `
-<div class="lkpd-locked-doc" style="font-family:Arial,sans-serif; color:#000;">
-  <div style="text-align:center; margin-bottom:10px;">
-    <h3 style="margin:0 0 2px 0; font-size:13.5pt; font-weight:bold; text-transform:uppercase; color:#000;">LEMBAR KERJA PESERTA DIDIK (LKPD)</h3>
-    <p style="margin:0; font-size:11pt; font-weight:bold;">${esc(data?.judul_lkpd || `LKPD ${meta.mapel}`)}</p>
-  </div>
+  const examLines = [];
+  let examNo = 1;
+  pgList.forEach((s) => {
+    examLines.push(`${examNo}. ${normalizeExamLine(s.pertanyaan)}`);
+    s.opsi.forEach((op, oi) => examLines.push(`${letters[oi]}. ${normalizeExamLine(op)}`));
+    if (s.kunci) examLines.push(`ANS: ${s.kunci}`);
+    examLines.push("");
+    examNo++;
+  });
+  bsList.forEach((s) => {
+    examLines.push(`${examNo}. ${normalizeExamLine(s.pernyataan)}`);
+    examLines.push("A. Benar");
+    examLines.push("B. Salah");
+    if (s.kunci) examLines.push(`ANS: ${s.kunci}`);
+    examLines.push("");
+    examNo++;
+  });
+  const examViewText = examLines.join("\n").trim();
 
-  <table style="${tbl}">
-    <colgroup><col style="width:22%;" /><col style="width:28%;" /><col style="width:22%;" /><col style="width:28%;" /></colgroup>
-    <tbody>
-      <tr>
-        <td style="${td} background:#f8fafc; font-weight:bold;">Mata Pelajaran</td>
-        <td style="${td}">${esc(meta.mapel || "-")}</td>
-        <td style="${td} background:#f8fafc; font-weight:bold;">Semester / TA</td>
-        <td style="${td}">${esc(meta.semester || "-")} / ${esc(meta.tahunAjaran || "2026/2027")}</td>
-      </tr>
-      <tr>
-        <td style="${td} background:#f8fafc; font-weight:bold;">Kelas / Fase</td>
-        <td style="${td}">${esc(meta.kelas || "-")} / ${esc(meta.fase || "-")}</td>
-        <td style="${td} background:#f8fafc; font-weight:bold;">Alokasi Waktu</td>
-        <td style="${td}">${esc(meta.alokasiWaktu || data?.alokasi_waktu || "-")}</td>
-      </tr>
-      <tr>
-        <td style="${td} background:#f8fafc; font-weight:bold;">Cakupan TP</td>
-        <td colspan="3" style="${td}">${esc(cakupanText)}</td>
-      </tr>
-      <tr>
-        <td style="${td} background:#f8fafc; font-weight:bold;">Nama / Kelompok</td>
-        <td style="${td}">...........................................</td>
-        <td style="${td} background:#f8fafc; font-weight:bold;">Tanggal / Kelas</td>
-        <td style="${td}">...........................................</td>
-      </tr>
-    </tbody>
-  </table>
+  const tblStyle = "width:100%; border-collapse:collapse; margin:8px 0; font-family:Arial,sans-serif; font-size:10.5pt; color:#000;";
+  const thStyle = "border:1px solid #334155; padding:6px; background:#e2e8f0; text-align:center; font-weight:bold;";
+  const tdStyle = "border:1px solid #64748b; padding:6px; vertical-align:top;";
 
-  <table style="${tbl}">
-    <colgroup><col style="width:100%;" /></colgroup>
-    <tbody>
-      <tr><th style="${th} text-align:left;">A. Tujuan Pembelajaran</th></tr>
-      <tr><td style="${td}">${tpLabelHtml}</td></tr>
-      <tr><th style="${th} text-align:left;">B. Petunjuk Belajar (Berkesadaran, Bermakna, Menggembirakan)</th></tr>
-      <tr><td style="${td}">${renderOrderedList(data?.petunjuk_belajar)}</td></tr>
-      <tr><th style="${th} text-align:left;">C. Stimulus &amp; Pertanyaan Pemantik</th></tr>
-      <tr><td style="${td}">${formatText(data?.stimulus_pemantik)}</td></tr>
-      <tr><th style="${th} text-align:left;">D. Ringkasan Materi Esensial &amp; Alat/Bahan</th></tr>
-      <tr>
-        <td style="${td}">
-          <strong>Ringkasan Materi:</strong><br />${formatText(data?.ringkasan_materi)}<br /><br />
-          <strong>Alat &amp; Bahan / Sumber Belajar:</strong><br />${formatText(data?.alat_bahan)}
-        </td>
-      </tr>
-    </tbody>
-  </table>
+  const romans = ["I", "II", "III", "IV", "V"];
+  let rIdx = 0;
+  const nextRoman = () => romans[rIdx++] || String(rIdx);
+  const sections = [];
 
-  <h4 style="margin:10px 0 4px 0; font-size:10.5pt; font-weight:bold;">E. Langkah Aktivitas &amp; Lembar Kerja Peserta Didik</h4>
-  ${aktivitas
-    .map(
-      (akt, i) => `
-    <table style="${tbl}">
-      <colgroup><col style="width:100%;" /></colgroup>
-      <tbody>
-        <tr><th style="${th} text-align:left; background:#ecfdf5;">Aktivitas ${i + 1}: ${esc(akt?.judul || "Kegiatan")} ${akt?.tahap ? `<em>(${esc(akt.tahap)})</em>` : ""}</th></tr>
-        <tr>
-          <td style="${td}">
-            <strong>Instruksi Kerja:</strong>${renderOrderedList(akt?.instruksi)}
-            ${akt?.pertanyaan_tabel ? `<p style="margin:6px 0 3px 0;"><strong>Fokus Pengamatan / Tugas:</strong> ${formatText(akt.pertanyaan_tabel)}</p>` : ""}
-            <div style="border:1px dashed #64748b; padding:8px; margin-top:6px; min-height:58px; background:#fff;">
-              <em style="color:#64748b; font-size:8.5pt;">Ruang Jawaban / Hasil Pengamatan / Karya Siswa:</em><br />&nbsp;<br />&nbsp;
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>`
-    )
-    .join("")}
-
-  <table style="${tbl}">
-    <colgroup><col style="width:100%;" /></colgroup>
-    <tbody>
-      <tr><th style="${th} text-align:left;">F. Refleksi Diri Peserta Didik</th></tr>
-      <tr>
-        <td style="${td}">
-          ${renderOrderedList(data?.refleksi_siswa)}
-          <div style="border:1px dashed #64748b; padding:8px; margin-top:6px; min-height:42px;">
-            <em style="color:#64748b; font-size:8.5pt;">Catatan Refleksi Siswa:</em><br />&nbsp;
-          </div>
-        </td>
-      </tr>
-    </tbody>
-  </table>
-
-  <h4 style="margin:10px 0 4px 0; font-size:10.5pt; font-weight:bold;">G. Rubrik Penilaian LKPD (Skala 1&ndash;4)</h4>
-  <table style="${tbl}">
-    <colgroup><col style="width:20%;" /><col style="width:20%;" /><col style="width:20%;" /><col style="width:20%;" /><col style="width:20%;" /></colgroup>
-    <thead>
-      <tr>
-        <th style="${th}">Aspek / Kriteria</th><th style="${th}">Sangat Baik (4)</th><th style="${th}">Baik (3)</th><th style="${th}">Cukup (2)</th><th style="${th}">Kurang (1)</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${(rubrik.length
-        ? rubrik
-        : [{ kriteria: "Kelengkapan & Ketepatan Jawaban", skor_4: "Lengkap dan tepat seluruhnya", skor_3: "Sebagian besar tepat", skor_2: "Cukup tepat, perlu revisi", skor_1: "Belum tepat/belum lengkap" }]
-      )
+  if (kisiList.length) {
+    sections.push(`<h4 style="margin:12px 0 6px 0; font-size:11pt; text-transform:uppercase;">${nextRoman()}. Kisi-Kisi Singkat</h4>
+    <table style="${tblStyle}">
+      <thead><tr><th style="${thStyle} width:6%;">No</th><th style="${thStyle} width:16%;">Kode TP</th><th style="${thStyle} width:48%;">Indikator Soal</th><th style="${thStyle} width:15%;">Bentuk</th><th style="${thStyle} width:15%;">Level</th></tr></thead>
+      <tbody>${kisiList
         .map(
-          (r) => `
-      <tr>
-        <td style="${td}"><strong>${formatText(r.kriteria)}</strong></td>
-        <td style="${td}">${formatText(r.skor_4)}</td>
-        <td style="${td}">${formatText(r.skor_3)}</td>
-        <td style="${td}">${formatText(r.skor_2)}</td>
-        <td style="${td}">${formatText(r.skor_1)}</td>
-      </tr>`
+          (k, i) => `<tr><td style="${tdStyle} text-align:center;">${i + 1}</td><td style="${tdStyle} text-align:center;">${esc(k.kode_tp || "-")}</td><td style="${tdStyle}">${formatText(k.indikator)}</td><td style="${tdStyle} text-align:center;">${esc(k.bentuk || "-")}</td><td style="${tdStyle} text-align:center;">${esc(k.level || "-")}</td></tr>`
         )
-        .join("")}
-    </tbody>
-  </table>
-</div>`.trim();
-}
-
-// =========================================================================
-// TEMPLATE TERKUNCI 4: ASESMEN (KISI-KISI, KARTU SOAL & NASKAH EXAMVIEW)
-// =========================================================================
-function cleanQuestionStem(val) {
-  return String(val ?? "")
-    .replace(/^\s*\d+\s*[.)]\s*/, "")
-    .replace(/\r?\n/g, " ")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-}
-
-function cleanOptionText(val) {
-  return String(val ?? "")
-    .replace(/^\s*[A-Ea-e]\s*[.)]\s*/, "")
-    .replace(/\r?\n/g, " ")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-}
-
-function normalizeBentuk(raw) {
-  const s = String(raw || "PG").toUpperCase();
-  if (s.includes("BENAR") || s.includes("SALAH") || s === "TF") return "BENAR_SALAH";
-  if (s.includes("URAI") || s.includes("ESAI") || s.includes("ESSAY") || s.includes("ISIAN")) return "URAIAN";
-  return "PG";
-}
-
-function cleanAnswerKey(rawKey, bentuk) {
-  if (bentuk === "URAIAN") return String(rawKey ?? "-").trim();
-  const stripped = String(rawKey ?? "")
-    .toUpperCase()
-    .replace(/^(ANS|KUNCI|JAWABAN|OPSI|PILIHAN)\s*[:=\-]?\s*/i, "")
-    .replace(/[()]/g, "")
-    .trim();
-  const leading = stripped.match(/^([A-E])(?:\b|\.|[)])/);
-  if (leading) return leading[1];
-  const word = stripped.match(/\b([A-E])\b/);
-  if (word) return word[1];
-  const any = stripped.match(/[A-E]/);
-  return any ? any[0] : "A";
-}
-
-function renderAsesmenBundle(data, meta) {
-  const rawItems = Array.isArray(data?.butir_soal) ? data.butir_soal : [];
-  if (!rawItems.length) {
-    throw new Error("AI belum mengembalikan butir soal. Silakan klik Generate ulang.");
+        .join("")}</tbody>
+    </table>`);
   }
 
-  const normalized = rawItems.map((item) => {
-    const bentuk = normalizeBentuk(item?.bentuk);
-    const opsiRaw = item?.opsi && typeof item.opsi === "object" ? item.opsi : {};
-    let opsiList = [];
-    if (bentuk === "BENAR_SALAH") {
-      opsiList = [
-        { key: "A", text: cleanOptionText(opsiRaw.A || "Benar") },
-        { key: "B", text: cleanOptionText(opsiRaw.B || "Salah") },
-      ];
-    } else if (bentuk === "PG") {
-      ["A", "B", "C", "D", "E"].forEach((k) => {
-        const cleaned = cleanOptionText(opsiRaw[k] ?? opsiRaw[k.toLowerCase()] ?? "");
-        if (cleaned) opsiList.push({ key: k, text: cleaned });
-      });
-    }
+  if (pgList.length) {
+    sections.push(`<h4 style="margin:14px 0 6px 0; font-size:11pt; text-transform:uppercase;">${nextRoman()}. Soal Pilihan Ganda</h4>
+    <ol style="margin:0 0 8px 18px; padding:0;">${pgList
+      .map(
+        (s) => `<li style="margin-bottom:10px;"><div>${formatText(s.pertanyaan)}</div><ol type="A" style="margin:4px 0 0 18px; padding:0;">${s.opsi
+          .map((op) => `<li style="margin-bottom:2px;">${esc(op)}</li>`)
+          .join("")}</ol></li>`
+      )
+      .join("")}</ol>`);
+  }
 
-    return {
-      kode_tp: String(item?.kode_tp || "TP-01").trim(),
-      tujuan_pembelajaran: String(item?.tujuan_pembelajaran || "-").trim(),
-      materi: String(item?.materi || "-").trim(),
-      indikator_soal: String(item?.indikator_soal || "-").trim(),
-      level_kognitif: String(item?.level_kognitif || "C3 / Relational").trim(),
-      bentuk,
-      pertanyaan: cleanQuestionStem(item?.pertanyaan || "-"),
-      opsiList,
-      kunci: cleanAnswerKey(item?.kunci, bentuk),
-      pembahasan: String(item?.pembahasan || "-").trim(),
-      skor: Number(item?.skor) || (bentuk === "URAIAN" ? 10 : 1),
-    };
+  if (bsList.length) {
+    sections.push(`<h4 style="margin:14px 0 6px 0; font-size:11pt; text-transform:uppercase;">${nextRoman()}. Soal Benar / Salah</h4>
+    <table style="${tblStyle}">
+      <thead><tr><th style="${thStyle} width:7%;">No</th><th style="${thStyle} width:71%;">Pernyataan</th><th style="${thStyle} width:11%;">Benar</th><th style="${thStyle} width:11%;">Salah</th></tr></thead>
+      <tbody>${bsList
+        .map(
+          (s) => `<tr><td style="${tdStyle} text-align:center;">${s.no}</td><td style="${tdStyle}">${formatText(s.pernyataan)}</td><td style="${tdStyle} text-align:center;">&#9744;</td><td style="${tdStyle} text-align:center;">&#9744;</td></tr>`
+        )
+        .join("")}</tbody>
+    </table>`);
+  }
+
+  if (uraianList.length) {
+    sections.push(`<h4 style="margin:14px 0 6px 0; font-size:11pt; text-transform:uppercase;">${nextRoman()}. Soal Uraian</h4>
+    <ol style="margin:0 0 8px 18px; padding:0;">${uraianList
+      .map((s) => `<li style="margin-bottom:10px;">${formatText(s.pertanyaan)} <em>(Skor maks: ${s.skor})</em></li>`)
+      .join("")}</ol>`);
+  }
+
+  const kunciRows = [];
+  pgList.forEach((s) =>
+    kunciRows.push(`<tr><td style="${tdStyle} text-align:center;">PG ${s.no}</td><td style="${tdStyle} text-align:center; font-weight:bold;">${esc(s.kunci || "-")}</td><td style="${tdStyle}">${formatText(s.pembahasan)}</td></tr>`)
+  );
+  bsList.forEach((s) => {
+    const labelBS = s.kunci === "A" ? "Benar (A)" : s.kunci === "B" ? "Salah (B)" : "-";
+    kunciRows.push(`<tr><td style="${tdStyle} text-align:center;">BS ${s.no}</td><td style="${tdStyle} text-align:center; font-weight:bold;">${esc(labelBS)}</td><td style="${tdStyle}">${formatText(s.pembahasan)}</td></tr>`);
   });
+  uraianList.forEach((s) =>
+    kunciRows.push(`<tr><td style="${tdStyle} text-align:center;">Uraian ${s.no}</td><td style="${tdStyle} text-align:center;">Skor ${s.skor}</td><td style="${tdStyle}">${formatText(s.kunci)}</td></tr>`)
+  );
 
-  const pgItems = normalized.filter((x) => x.bentuk !== "URAIAN").map((x, idx) => ({ ...x, noUrut: idx + 1 }));
-  const uraianItems = normalized.filter((x) => x.bentuk === "URAIAN").map((x, idx) => ({ ...x, noUrut: idx + 1 }));
-  const allOrdered = [...pgItems, ...uraianItems];
+  if (kunciRows.length) {
+    sections.push(`<h4 style="margin:16px 0 6px 0; font-size:11pt; text-transform:uppercase;">${nextRoman()}. Kunci Jawaban &amp; Pedoman Penskoran</h4>
+    <table style="${tblStyle}">
+      <thead><tr><th style="${thStyle} width:16%;">Nomor</th><th style="${thStyle} width:18%;">Kunci / Bobot</th><th style="${thStyle} width:66%;">Pembahasan / Rubrik Jawaban</th></tr></thead>
+      <tbody>${kunciRows.join("")}</tbody>
+    </table>`);
+  }
 
-  const tbl = "width:100%; border-collapse:collapse; table-layout:fixed; margin:6px 0 10px 0; font-family:'Times New Roman',serif; font-size:9pt; color:#000; line-height:1.35;";
-  const th = "border:1px solid #000; padding:5px 4px; background-color:#e2e8f0; font-weight:bold; text-align:center; vertical-align:middle;";
-  const td = "border:1px solid #000; padding:5px 5px; vertical-align:top; text-align:left;";
-
-  const metaLine = `Mata Pelajaran: <strong>${esc(meta.mapel || "-")}</strong> | Kelas/Fase: <strong>${esc(meta.kelas || "-")} / ${esc(meta.fase || "-")}</strong> | Semester: <strong>${esc(meta.semester || "-")}</strong> | TA: <strong>${esc(meta.tahunAjaran || "2026/2027")}</strong> | Jenis: <strong>${esc(meta.jenisAsesmen || "Sumatif")}</strong>`;
-
-  // 1. KISI-KISI SOAL
-  const kisiRows = allOrdered
-    .map((item, i) => {
-      const labelBentuk = item.bentuk === "PG" ? "PG" : item.bentuk === "BENAR_SALAH" ? "Benar/Salah" : "Uraian";
-      return `
-      <tr>
-        <td style="${td} text-align:center; width:4%;">${i + 1}</td>
-        <td style="${td} text-align:center; width:8%; font-weight:bold;">${esc(item.kode_tp)}</td>
-        <td style="${td} width:20%;">${esc(item.tujuan_pembelajaran)}</td>
-        <td style="${td} width:15%;">${esc(item.materi)}</td>
-        <td style="${td} width:26%;">${esc(item.indikator_soal)}</td>
-        <td style="${td} text-align:center; width:10%;">${esc(item.level_kognitif)}</td>
-        <td style="${td} text-align:center; width:9%;">${labelBentuk}</td>
-        <td style="${td} text-align:center; width:8%; font-weight:bold;">${item.noUrut}</td>
-      </tr>`;
-    })
-    .join("");
-
-  const kisiHtml = `
-<div class="asesmen-part-kisi" style="font-family:'Times New Roman',serif; color:#000;">
-  <div style="text-align:center; margin-bottom:8px;">
-    <h3 style="margin:0 0 2px 0; font-size:12.5pt; font-weight:bold; text-transform:uppercase;">I. KISI-KISI PENULISAN SOAL ASESMEN</h3>
-    <p style="margin:0; font-size:9pt;">${metaLine}</p>
+  const html = `<div class="asesmen-locked-doc" style="font-family:Arial,sans-serif; color:#000; font-size:10.5pt; line-height:1.45;">
+  <div style="text-align:center; margin-bottom:12px;">
+    <h3 style="margin:0 0 2px 0; font-size:13.5pt; font-weight:bold; text-transform:uppercase;">${esc(parsed?.judul || meta.jenisAsesmen || "INSTRUMEN ASESMEN PEMBELAJARAN")}</h3>
+    <p style="margin:0; font-size:10pt;">
+      Mata Pelajaran: <strong>${esc(meta.mapel || "-")}</strong> |
+      Kelas/Fase: <strong>${esc([meta.kelas, meta.fase].filter(Boolean).join(" / ") || "-")}</strong> |
+      Semester: <strong>${esc(meta.semester || "-")}</strong> |
+      TA: <strong>${esc(meta.tahunAjaran || "2026/2027")}</strong>
+    </p>
   </div>
-  <table style="${tbl}">
-    <colgroup>
-      <col style="width:4%;" /><col style="width:8%;" /><col style="width:20%;" /><col style="width:15%;" />
-      <col style="width:26%;" /><col style="width:10%;" /><col style="width:9%;" /><col style="width:8%;" />
-    </colgroup>
-    <thead>
-      <tr>
-        <th style="${th}">No</th><th style="${th}">Kode TP</th><th style="${th}">Tujuan Pembelajaran</th><th style="${th}">Materi Pokok</th>
-        <th style="${th}">Indikator Soal</th><th style="${th}">Level</th><th style="${th}">Bentuk</th><th style="${th}">No. Soal</th>
-      </tr>
-    </thead>
-    <tbody>${kisiRows}</tbody>
-  </table>
+  ${sections.join("\n")}
+  ${examViewText ? `<pre class="examview-hidden-raw" style="display:none; mso-hide:all;">${esc(examViewText)}</pre>` : ""}
 </div>`.trim();
 
-  // 2. KARTU SOAL
-  const kartuBlocks = allOrdered
-    .map((item) => {
-      const labelBentuk = item.bentuk === "PG" ? "Pilihan Ganda" : item.bentuk === "BENAR_SALAH" ? "Benar / Salah" : "Uraian";
-      const opsiPreview = item.opsiList.length
-        ? item.opsiList.map((o) => `${o.key}. ${esc(o.text)}`).join("<br />")
-        : "";
-      return `
-  <table style="${tbl} margin-bottom:10px; page-break-inside:avoid;">
-    <colgroup><col style="width:32%;" /><col style="width:36%;" /><col style="width:32%;" /></colgroup>
-    <thead>
-      <tr>
-        <th colspan="3" style="${th} background:#f1f5f9;">KARTU SOAL &mdash; ${labelBentuk.toUpperCase()} NO. ${item.noUrut} (${esc(item.kode_tp)})</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td style="${td}"><strong>Mata Pelajaran:</strong> ${esc(meta.mapel || "-")}</td>
-        <td style="${td}"><strong>Kelas / Semester:</strong> ${esc(meta.kelas || "-")} / ${esc(meta.semester || "-")}</td>
-        <td style="${td}"><strong>Level / Skor:</strong> ${esc(item.level_kognitif)} / ${item.skor} poin</td>
-      </tr>
-      <tr>
-        <td colspan="2" style="${td}"><strong>Tujuan Pembelajaran:</strong><br />${esc(item.tujuan_pembelajaran)}</td>
-        <td style="${td}"><strong>Materi Pokok:</strong><br />${esc(item.materi)}</td>
-      </tr>
-      <tr>
-        <td colspan="3" style="${td}"><strong>Indikator Soal:</strong> ${esc(item.indikator_soal)}</td>
-      </tr>
-      <tr>
-        <td colspan="3" style="${td}">
-          <strong>Rumusan Butir Soal:</strong><br />
-          ${item.noUrut}. ${esc(item.pertanyaan)}${opsiPreview ? `<br />${opsiPreview}` : ""}
-        </td>
-      </tr>
-      <tr>
-        <td style="${td} background:#ecfdf5;"><strong>Kunci Jawaban:</strong> ${esc(item.kunci)}</td>
-        <td colspan="2" style="${td}"><strong>Pembahasan / Pedoman Penskoran:</strong> ${esc(item.pembahasan)}</td>
-      </tr>
-    </tbody>
-  </table>`;
-    })
-    .join("");
-
-  const kartuHtml = `
-<div class="asesmen-part-kartu" style="font-family:'Times New Roman',serif; color:#000; margin-top:16px; page-break-before:always;">
-  <div style="text-align:center; margin-bottom:8px;">
-    <h3 style="margin:0 0 2px 0; font-size:12.5pt; font-weight:bold; text-transform:uppercase;">II. KARTU SOAL ASESMEN</h3>
-    <p style="margin:0; font-size:9pt;">${metaLine}</p>
-  </div>
-  ${kartuBlocks}
-</div>`.trim();
-
-  // 3. NASKAH SOAL (FORMAT EXAMVIEW MURNI)
-  const pgHtmlLines = pgItems.map((item) => {
-    const opts = item.opsiList.map((o) => `${o.key}. ${esc(o.text)}`).join("<br />");
-    return `<p style="margin:0 0 11px 0; font-family:'Times New Roman',serif; font-size:11pt; line-height:1.45; color:#000;">${item.noUrut}. ${esc(item.pertanyaan)}<br />${opts}<br />ANS: ${esc(item.kunci)}</p>`;
-  });
-
-  const uraianHtmlLines = uraianItems.map((item) => {
-    return `<p style="margin:0 0 11px 0; font-family:'Times New Roman',serif; font-size:11pt; line-height:1.45; color:#000;">${item.noUrut}. ${esc(item.pertanyaan)}<br />ANS: ${esc(item.kunci)}</p>`;
-  });
-
-  const naskahHtml = `
-<div class="asesmen-part-naskah" style="font-family:'Times New Roman',serif; color:#000; margin-top:16px; page-break-before:always;">
-  <div style="text-align:center; margin-bottom:10px;">
-    <h3 style="margin:0 0 2px 0; font-size:12.5pt; font-weight:bold; text-transform:uppercase;">III. NASKAH SOAL (FORMAT EXAMVIEW)</h3>
-    <p style="margin:0; font-size:9pt;">${metaLine}</p>
-  </div>
-  ${
-    pgItems.length
-      ? `<p style="margin:8px 0 8px 0; font-weight:bold; font-size:11pt;">A. PILIHAN GANDA (${pgItems.length} Soal)</p>${pgHtmlLines.join("\n")}`
-      : ""
-  }
-  ${
-    uraianItems.length
-      ? `<p style="margin:14px 0 8px 0; font-weight:bold; font-size:11pt;">${pgItems.length ? "B" : "A"}. URAIAN / NON-PILIHAN GANDA (${uraianItems.length} Soal)</p>${uraianHtmlLines.join("\n")}`
-      : ""
-  }
-</div>`.trim();
-
-  // 4. TEKS MURNI EXAMVIEW (.TXT — CRLF WINDOWS)
-  const pgPlainBlocks = pgItems.map((item) => {
-    const opts = item.opsiList.map((o) => `${o.key}. ${o.text}`).join("\r\n");
-    return `${item.noUrut}. ${item.pertanyaan}\r\n${opts}\r\nANS: ${item.kunci}`;
-  });
-  const uraianPlainBlocks = uraianItems.map((item) => {
-    return `${item.noUrut}. ${item.pertanyaan}\r\nANS: ${item.kunci}`;
-  });
-
-  let examviewTxt = pgPlainBlocks.join("\r\n\r\n");
-  if (uraianPlainBlocks.length) {
-    examviewTxt +=
-      (examviewTxt ? "\r\n\r\n=== SOAL URAIAN / NON-PILIHAN GANDA ===\r\n\r\n" : "") +
-      uraianPlainBlocks.join("\r\n\r\n");
-  }
-
-  const fullHtml = `${kisiHtml}\n${kartuHtml}\n${naskahHtml}\n<pre class="examview-hidden-raw" style="display:none;">${esc(examviewTxt)}</pre>`;
-
-  return {
-    fullHtml,
-    kisiHtml,
-    kartuHtml,
-    naskahHtml,
-    examviewTxt,
-    totalSoal: allOrdered.length,
-  };
+  return { html, examViewText, soalItems: { pilihan_ganda: pgList, benar_salah: bsList, uraian: uraianList } };
 }
 
-// =========================================================================
+// =============================================================================
 // HANDLER UTAMA CLOUDFLARE PAGES FUNCTION
-// =========================================================================
+// =============================================================================
 export async function onRequestPost(context) {
   try {
     const apiKey = context.env.GEMINI_API_KEY;
     if (!apiKey) {
-      return new Response(
-        JSON.stringify({ error: "GEMINI_API_KEY belum dipasang di pengaturan Cloudflare Pages." }),
-        { status: 500, headers: { "Content-Type": "application/json" } }
-      );
+      return jsonResponse({ error: "GEMINI_API_KEY belum dipasang di pengaturan Cloudflare Pages." }, 500);
     }
 
-    const body = await context.request.json();
-    const {
-      jenis,
-      mapel,
-      kelas,
-      fase,
+    let body;
+    try {
+      body = await context.request.json();
+    } catch {
+      return jsonResponse({ error: "Payload request bukan JSON yang valid." }, 400);
+    }
+
+    // Sinkronisasi seluruh alias nama field dari berbagai versi frontend
+    const jenis = String(body.jenis || body.jenisDokumen || "").trim();
+    const mapel = String(body.mapel || body.mataPelajaran || body.namaMapel || "").trim();
+    const kelas = String(body.kelas || "").trim();
+    const fase = String(body.fase || "").trim();
+    const semester = String(body.semester || "").trim();
+    const tahunAjaran = String(body.tahunAjaran || body.tahun_ajaran || body.tahunPelajaran || "2026/2027").trim();
+    const jpPerMinggu = Number(body.jpPerMinggu || body.jp_per_minggu || body.jpMinggu) || 0;
+    const jpPerPertemuan = Number(body.jpPerPertemuan || body.jp_per_pertemuan) || jpPerMinggu || 0;
+
+    const namaPenyusun = String(body.namaPenyusun || body.namaGuru || body.nama_guru || "").trim();
+    const nipGuru = String(body.nipGuru || body.nip_guru || "").trim();
+    const satuanPendidikan = String(body.satuanPendidikan || body.namaSekolah || body.sekolah || body.nama_sekolah || "").trim();
+    const kepalaSekolah = String(body.kepalaSekolah || body.namaKepsek || body.nama_kepsek || "").trim();
+    const nipKepsek = String(body.nipKepsek || body.nip_kepsek || "").trim();
+    const wakaKurikulum = String(body.wakaKurikulum || body.namaWaka || body.nama_waka || "").trim();
+    const nipWaka = String(body.nipWaka || body.nip_waka || "").trim();
+    const kotaTanggal = String(body.kotaTanggal || body.kota_tanggal || "").trim();
+
+    const bidangKeahlian = String(body.bidangKeahlian || "").trim();
+    const programKeahlian = String(body.programKeahlian || "").trim();
+    const konsentrasiKeahlian = String(body.konsentrasiKeahlian || "").trim();
+    const aspekIpas = String(body.aspekIpas || "").trim();
+
+    const referensiCP = String(body.referensiCP || body.cp || body.isiCP || "").trim();
+    const topik = String(body.topik || body.judulTopik || body.topikMateri || "").trim();
+    const temaProjek = String(body.temaProjek || body.tema_projek || "").trim();
+    const detail = String(body.detail || body.catatanKonteks || body.catatan || "").trim();
+    const jumlahTP = body.jumlahTP || body.jumlah_tp || "";
+
+    const jadwalTeks = String(body.jadwalTeks || "").trim();
+    const kaldikTeks = String(body.kaldikTeks || "").trim();
+    const rpeTeks = String(body.rpeTeks || "").trim();
+
+    const kodeTP = String(body.kodeTP || body.kode_tp || "").trim();
+    const elemen = String(body.elemen || "").trim();
+    const cpElemen = String(body.cpElemen || body.capaianPembelajaran || "").trim();
+    const tujuanPembelajaran = String(body.tujuanPembelajaran || body.tujuan_pembelajaran || "").trim();
+    const strategiModel = String(body.strategiModel || body.modelPembelajaran || "").trim();
+    const metodePembelajaran = String(body.metodePembelajaran || "").trim();
+    const dimensiDPL = body.dimensiDPL || body.dimensi_dpl || [];
+
+    const totalJpTp = body.totalJpTp || body.alokasiJPTP || body.alokasi_jp || "";
+    const jumlahPertemuan = body.jumlahPertemuan || body.jumlah_pertemuan || "";
+    const menitPerJP = Number(body.menitPerJP || body.menit_per_jp) || 45;
+    const rincianPertemuanTeks = String(body.rincianPertemuanTeks || body.rincian_pertemuan || "").trim();
+    const alokasiWaktu = buildAlokasiWaktuLabel({
+      alokasiWaktu: body.alokasiWaktu,
+      jumlahPertemuan,
+      totalJpTp,
+      menitPerJP,
       jpPerMinggu,
-      semester,
-      tahunAjaran,
-      cakupanProta,
-      daftarATP,
-      cakupanTP,
-      daftarTP,
-      referensiRPP,
-      jenisAsesmen,
-      jumlahPG,
-      jumlahUraian,
-      tingkatKesulitan,
-      jadwalTeks,
-      kaldikTeks,
-      referensiCP,
-      topik,
-      jumlahTP,
-      detail,
-      namaPenyusun,
-      nipGuru,
-      satuanPendidikan,
-      kepalaSekolah,
-      nipKepsek,
-      wakaKurikulum,
-      nipWaka,
-      bidangKeahlian,
-      programKeahlian,
-      konsentrasiKeahlian,
-      aspekIpas,
-      temaProjek,
-      alokasiWaktu,
-      kotaTanggal,
-    } = body;
+    });
 
-    const jenisNorm = String(jenis || "").toLowerCase();
+    const cakupanProta = String(body.cakupanProta || "").trim();
+    const daftarTP = body.daftarTP;
+    const daftarATP = body.daftarATP;
+
+    const referensiRPP = formatPayloadValue(body.referensiRPP || body.rppKonteks);
+    const jenisAsesmen = String(body.jenisAsesmen || body.bentukAsesmen || "Asesmen Sumatif / Latihan Soal").trim();
+    const jenisAsesmenLower = jenisAsesmen.toLowerCase();
+    const jumlahSoalRaw = Number(body.jumlahSoal ?? body.jumlah_soal);
+    const hasExplicitCounts =
+      body.jumlahPG !== undefined ||
+      body.jumlah_pg !== undefined ||
+      body.jumlahBS !== undefined ||
+      body.jumlah_bs !== undefined ||
+      body.jumlahBenarSalah !== undefined ||
+      body.jumlahUraian !== undefined ||
+      body.jumlah_uraian !== undefined;
+
+    let jumlahPG = 5;
+    let jumlahBS = 0;
+    let jumlahUraian = 2;
+    if (hasExplicitCounts) {
+      jumlahPG = Math.max(0, Number(body.jumlahPG ?? body.jumlah_pg) || 0);
+      jumlahBS = Math.max(0, Number(body.jumlahBS ?? body.jumlah_bs ?? body.jumlahBenarSalah) || 0);
+      jumlahUraian = Math.max(0, Number(body.jumlahUraian ?? body.jumlah_uraian) || 0);
+    } else if (Number.isFinite(jumlahSoalRaw) && jumlahSoalRaw > 0) {
+      if (jenisAsesmenLower.includes("benar") && jenisAsesmenLower.includes("salah")) {
+        jumlahPG = 0; jumlahBS = jumlahSoalRaw; jumlahUraian = 0;
+      } else if (jenisAsesmenLower.includes("uraian") || jenisAsesmenLower.includes("essay")) {
+        jumlahPG = 0; jumlahBS = 0; jumlahUraian = jumlahSoalRaw;
+      } else {
+        jumlahPG = jumlahSoalRaw; jumlahBS = 0; jumlahUraian = 0;
+      }
+    }
+
+    const tingkatKesulitan = String(body.tingkatKesulitan || body.levelKesulitan || "Campuran (LOTs & HOTs proporsional)").trim();
+    const cakupanTP = String(body.cakupanTP || kodeTP || "").trim();
+
+    const ringkasanNilai = formatPayloadValue(body.ringkasanNilai || body.ringkasan_nilai);
+    const kktpNilai = Number(body.kktpNilai ?? body.kktp_nilai ?? body.kktp) || 75;
+
+    // Normalisasi jenis: case-insensitive + underscore/strip -> spasi
+    const jenisNorm = jenis.toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+
+    const isATP = jenisNorm === "atp" || jenisNorm === "alur tujuan pembelajaran";
+    const isAnalisisNilai = jenisNorm.includes("analisis nilai") || jenisNorm.includes("evaluasi nilai");
+    const isProtaPromes = jenisNorm.includes("prota") || jenisNorm.includes("promes");
     const isPPM = ["rpp", "modul ajar", "ppm", "perencanaan pembelajaran mendalam"].some((k) => jenisNorm.includes(k));
-    const isProtaPromes = jenisNorm === "prota_promes" || jenisNorm.includes("prota") || jenisNorm.includes("promes");
-    const isLKPD = jenisNorm === "lkpd";
-    const isAsesmen = jenisNorm === "asesmen" || jenisNorm.includes("asesmen") || jenisNorm.includes("soal");
+    const isLKPD = jenisNorm.includes("lkpd");
+    const isAsesmen = jenisNorm.includes("asesmen") || jenisNorm.includes("bank soal") || jenisNorm === "soal";
+    const isRPE = jenisNorm === "rpe" || jenisNorm.includes("pekan efektif");
 
-    // MODE 1: ATP (ARRAY JSON)
-    if (jenis === "ATP") {
-      if (!referensiCP || !referensiCP.trim()) {
-        return new Response(
-          JSON.stringify({ error: "Dokumen CP untuk mata pelajaran ini masih kosong. Lengkapi dulu di Submenu 1." }),
-          { status: 400, headers: { "Content-Type": "application/json" } }
-        );
+    // =========================================================================
+    // MODE 1: ANALISIS CP -> ATP (ARRAY JSON)
+    // =========================================================================
+    if (isATP) {
+      if (!referensiCP) {
+        return jsonResponse({ error: "Dokumen CP untuk mata pelajaran ini masih kosong. Lengkapi dulu di Submenu 1." }, 400);
       }
 
       const targetJumlah = jumlahTP
@@ -1083,11 +1208,12 @@ export async function onRequestPost(context) {
 
       const promptATP = `Anda adalah pakar kurikulum nasional Indonesia (Kepka BSKAP No. 046/H/KR/2025 & Panduan Pembelajaran dan Asesmen).
 Susun Alur Tujuan Pembelajaran (ATP) untuk:
-- Mata Pelajaran: ${mapel}
+- Mata Pelajaran: ${mapel || "-"}
 - Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
 - Alokasi Waktu: ${jpPerMinggu || 2} JP per minggu
-- Tema Terapan / Fokus Konteks per Elemen (dari Guru): ${topik || "Sesuaikan konteks lingkungan & kehidupan peserta didik"}
-- Catatan Tambahan Guru: ${detail || "-"}
+- Tema Terapan / Fokus Konteks per Elemen: ${topik || "Sesuaikan konteks lingkungan & kehidupan peserta didik"}
+- Catatan Tambahan / Konteks Guru: ${detail || "-"}
+${rpeTeks ? `- Referensi RPE / Kapasitas JP Efektif:\n${rpeTeks.slice(0, 4000)}` : ""}
 
 TEKS CAPAIAN PEMBELAJARAN (CP):
 """
@@ -1116,99 +1242,115 @@ PRINSIP & ATURAN WAJIB PENYUSUNAN ATP:
   }
 ]`;
 
-      const data = await callGeminiWithFallback(apiKey, {
+      const { data, modelUsed } = await callGeminiWithFallback(apiKey, {
         contents: [{ parts: [{ text: promptATP }] }],
         generationConfig: { temperature: 0.3, maxOutputTokens: 8192, responseMimeType: "application/json" },
       });
 
-      const parsed = extractJson(data.candidates?.[0]?.content?.parts?.[0]?.text || "[]", "[", "]");
+      const { text: rawText } = extractGeminiText(data, { expectJson: true });
+      const parsed = extractJson(rawText, "[", "]");
       const items = Array.isArray(parsed)
         ? parsed
-        : parsed.items || parsed.tp || parsed.data || parsed.alur_tujuan_pembelajaran || [];
+        : parsed?.items || parsed?.tp || parsed?.data || parsed?.alur_tujuan_pembelajaran || [];
+
       if (!Array.isArray(items) || items.length === 0) {
         throw new Error("Respons AI belum mengembalikan daftar TP. Silakan klik Proses ulang.");
       }
-      return new Response(JSON.stringify({ items }), { headers: { "Content-Type": "application/json" } });
+      return jsonResponse({ items, modelUsed });
     }
 
-    // MODE 2: RPP / MODUL AJAR / PPM (FORMAT TERKUNCI M5.LK2)
-    if (isPPM) {
-      const promptPPM = `Anda adalah pakar kurikulum nasional Indonesia (Pembelajaran Mendalam / Deep Learning).
-Isi konten Perencanaan Pembelajaran Mendalam (PPM) untuk:
+    // =========================================================================
+    // MODE 2: ANALISIS NILAI & KETUNTASAN KKTP
+    // =========================================================================
+    if (isAnalisisNilai) {
+      if (!ringkasanNilai) {
+        return jsonResponse({ error: "Data ringkasanNilai masih kosong. Pastikan data nilai siswa sudah dimuat sebelum analisis." }, 400);
+      }
+
+      const promptAnalisis = `Anda adalah asisten evaluator pendidikan dan guru profesional di Indonesia (Kurikulum Nasional / Pembelajaran Mendalam).
+Susun laporan **ANALISIS HASIL PENILAIAN & TINDAK LANJUT KKTP** dengan data berikut:
 - Mata Pelajaran: ${mapel || "-"}
 - Kelas / Fase: ${kelas || "-"} / ${fase || "-"}
-- Topik / Tema / Projek: ${temaProjek || topik || "-"}
-- Alokasi Waktu / JP: ${alokasiWaktu || (jpPerMinggu ? `${jpPerMinggu} JP` : "-")}
-- Semester / Tahun Ajaran: ${semester || "-"} / ${tahunAjaran || "2026/2027"}
-- Bidang / Program / Konsentrasi Keahlian (jika SMK): ${bidangKeahlian || "-"} / ${programKeahlian || "-"} / ${konsentrasiKeahlian || "-"}
-- Aspek IPAS (jika mapel Projek IPAS): ${aspekIpas || "-"}
+- Semester / Tahun Ajaran: ${semester || "-"} / ${tahunAjaran}
+- Kriteria Ketercapaian Tujuan Pembelajaran (KKTP): ${kktpNilai}
 - Catatan Tambahan Guru: ${detail || "-"}
-${referensiCP ? `\nWAJIB MENGACU PADA CP BERIKUT:\n"""\n${referensiCP.slice(0, 20000)}\n"""` : ""}
 
-ATURAN WAJIB:
-1. Isi semua kunci JSON secara mendalam, operasional, dan konkret (JANGAN gunakan markdown seperti ** atau # di dalam nilai teks).
-2. Pastikan dimensi_profil_lulusan HANYA dipilih dari 8 opsi persis ini:
-   ["Keimanan dan Ketakwaan kepada Tuhan YME", "Kewargaan", "Penalaran Kritis", "Kreativitas", "Kolaborasi", "Kemandirian", "Kesehatan", "Komunikasi"]
-3. Pada pengalaman_belajar (awal, inti.memahami, inti.mengaplikasi, inti.merefleksi, penutup), tuliskan prinsip pembelajaran yang relevan (berkesadaran / bermakna / menggembirakan), cantumkan interaksi saling memuliakan, dan konsistenkan total angka "menit" dengan alokasi waktu.
-4. Pada asesmen_pembelajaran, selaraskan dengan assessment as learning, assessment for learning, dan assessment of learning.
-5. Kembalikan HANYA objek JSON murni:
-{
-  "judul_tema_projek": "...",
-  "identitas": { "bidang_keahlian": "...", "program_keahlian": "...", "konsentrasi_keahlian": "...", "aspek_ipas": "...", "tema_projek": "...", "prediksi_alokasi_waktu": "..." },
-  "identifikasi": { "peserta_didik": "...", "materi_pelajaran": "...", "dimensi_profil_lulusan": ["Penalaran Kritis", "Kolaborasi", "Komunikasi"], "alasan_dpl": "..." },
-  "desain_pembelajaran": { "capaian_pembelajaran": "...", "lintas_disiplin_ilmu": "...", "tujuan_pembelajaran": ["TP 1", "TP 2"], "topik_pembelajaran": "...", "praktik_pedagogis": "...", "kemitraan_pembelajaran": "...", "lingkungan_pembelajaran": "...", "pemanfaatan_digital": "..." },
-  "pengalaman_belajar": {
-    "awal": { "prinsip": "berkesadaran, bermakna, menggembirakan", "kegiatan": ["..."], "menit": 15 },
-    "inti": {
-      "memahami": { "prinsip": "berkesadaran, bermakna", "kegiatan": ["..."], "menit": 45 },
-      "mengaplikasi": { "prinsip": "bermakna, menggembirakan", "kegiatan": ["..."], "menit": 75 },
-      "merefleksi": { "prinsip": "berkesadaran, bermakna", "kegiatan": ["..."], "menit": 30 }
-    },
-    "penutup": { "prinsip": "berkesadaran, bermakna, menggembirakan", "kegiatan": ["..."], "menit": 15 }
-  },
-  "asesmen_pembelajaran": { "awal": "...", "proses": "...", "akhir": "..." },
-  "lampiran": {
-    "instrumen_asesmen": "...",
-    "rubrik_penilaian": [{ "kriteria": "...", "skor_4": "...", "skor_3": "...", "skor_2": "...", "skor_1": "..." }],
-    "bahan_bacaan_catatan": "..."
-  }
-}`;
+RINGKASAN DATA NILAI:
+"""
+${ringkasanNilai.slice(0, 18000)}
+"""
+${referensiCP ? `\nACUAN CP SINGKAT:\n"""\n${referensiCP.slice(0, 6000)}\n"""` : ""}
 
-      const data = await callGeminiWithFallback(apiKey, {
-        contents: [{ parts: [{ text: promptPPM }] }],
-        generationConfig: { temperature: 0.25, maxOutputTokens: 8192, responseMimeType: "application/json" },
+SUSUNAN WAJIB LAPORAN (FORMAT HTML RAPI):
+1. Judul dokumen & identitas singkat (Mapel, Kelas/Fase, Semester, TA, Batas KKTP = ${kktpNilai}).
+2. Tabel I: Ringkasan Statistik & Ketuntasan (Rata-rata, Nilai Tertinggi, Terendah, Jumlah/Persentase Tuntas vs Belum Tuntas sesuai data — JANGAN mengarang angka di luar data).
+3. Analisis Capaian & Sebaran Kompetensi (kekuatan, area perlu penguatan, pola kesenjangan).
+4. Rencana Program Remedial (strategi konkret untuk peserta didik belum mencapai KKTP ${kktpNilai}).
+5. Rencana Program Pengayaan (tantangan mendalam untuk peserta didik tuntas/melampaui KKTP).
+6. Rekomendasi Tindak Lanjut & Refleksi Guru untuk pertemuan berikutnya.
+
+ATURAN FORMAT OUTPUT:
+1. Tulis langsung isi dokumen dalam format HTML bersih menggunakan tag <h3>, <h4>, <p>, <ul>, <ol>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>.
+2. JANGAN gunakan markdown seperti \`\`\`html, **, atau #.
+3. Jangan membuat Kop Surat di bagian atas.`;
+
+      const { data, modelUsed } = await callGeminiWithFallback(apiKey, {
+        contents: [{ parts: [{ text: promptAnalisis }] }],
+        generationConfig: { temperature: 0.25, maxOutputTokens: 8192 },
       });
 
-      const ppmJson = extractJson(data.candidates?.[0]?.content?.parts?.[0]?.text || "{}", "{", "}");
-      const lockedHtml = renderPPMTemplate(ppmJson, {
-        mapel, kelas, fase, jpPerMinggu, topik, namaPenyusun, nipGuru, satuanPendidikan, kepalaSekolah, nipKepsek, wakaKurikulum, nipWaka, bidangKeahlian, programKeahlian, konsentrasiKeahlian, aspekIpas, temaProjek, alokasiWaktu, kotaTanggal,
-      });
-      return new Response(JSON.stringify({ result: lockedHtml }), { headers: { "Content-Type": "application/json" } });
+      const { text: rawHtml, truncated } = extractGeminiText(data, { expectJson: false });
+      let htmlResult = stripCodeFences(rawHtml, "html");
+      if (truncated) {
+        htmlResult += `<p style="color:#b45309;"><em>Catatan: Output AI mencapai batas panjang maksimal (MAX_TOKENS). Periksa kelengkapan bagian akhir dokumen.</em></p>`;
+      }
+      return jsonResponse({ result: htmlResult, modelUsed, truncated });
     }
 
-    // MODE 3: PROTA & PROMES (FORMAT TERKUNCI FIX)
+    // =========================================================================
+    // MODE 3: PROTA & PROMES (TERKUNCI + SINKRON prosemMap)
+    // =========================================================================
     if (isProtaPromes) {
-      const jpMinggu = Math.max(1, Number(jpPerMinggu) || 2);
-      const cakupanLower = String(cakupanProta || "").toLowerCase();
-      const onlyGanjil = cakupanLower.includes("ganjil") && !cakupanLower.includes("genap");
-      const onlyGenap = cakupanLower.includes("genap") && !cakupanLower.includes("ganjil");
+      const jpMinggu = Math.max(1, jpPerMinggu || jpPerPertemuan || 2);
+      const jpPert = Math.max(1, jpPerPertemuan || jpMinggu);
+
+      const scopeRef = (cakupanProta || semester || "").toLowerCase();
+      const onlyGanjil = scopeRef.includes("ganjil") && !scopeRef.includes("genap");
+      const onlyGenap = scopeRef.includes("genap") && !scopeRef.includes("ganjil");
       const showGanjil = !onlyGenap;
       const showGenap = !onlyGanjil;
 
-      const parsedATP = parseDaftarATP(daftarATP, jpMinggu);
+      const parsedATP = normalizeInputTPs(daftarTP, daftarATP, jpMinggu);
       const needGenerateTP = parsedATP.length === 0;
+
+      const combinedKalender = [
+        kaldikTeks ? `Kaldik:\n${kaldikTeks.slice(0, 4500)}` : "",
+        rpeTeks ? `Rincian Pekan Efektif (RPE):\n${rpeTeks.slice(0, 3500)}` : "",
+      ].filter(Boolean).join("\n\n");
 
       const promptProta = `Anda adalah pakar kurikulum nasional Indonesia.
 Petakan kalender pekan efektif untuk Program Tahunan (Prota) dan Program Semester (Promes):
 - Mata Pelajaran: ${mapel || "-"}
 - Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
-- Tahun Ajaran: ${tahunAjaran || "2026/2027"}
-- Alokasi Waktu: ${jpMinggu} JP/minggu
-- Referensi Kalender Pendidikan (Kaldik): ${kaldikTeks ? kaldikTeks.slice(0, 6000) : "Gunakan kalender pendidikan standar Kemendikdasmen (Ganjil 25 pekan / 18 pekan efektif; Genap 25 pekan / 18 pekan efektif)."}
+- Tahun Ajaran: ${tahunAjaran}
+- Alokasi Waktu: ${jpMinggu} JP/minggu (${jpPert} JP/pertemuan)
+- Referensi Kalender Pendidikan & RPE: ${
+        combinedKalender ||
+        "Gunakan kalender pendidikan standar Kemendikdasmen (Ganjil 25 pekan / 18 pekan efektif; Genap 25 pekan / 18 pekan efektif)."
+      }
 - Catatan Tambahan Guru: ${detail || "-"}
-${needGenerateTP ? `\nDATA ATP BELUM ADA. Turunkan 6 sampai 8 TP terukur dari CP berikut:\n"""\n${(referensiCP || "").slice(0, 15000)}\n"""` : `\nDaftar ATP sudah tersedia, kosongkan "tp_list" ([]).`}
+${
+  needGenerateTP
+    ? `\nDATA ATP BELUM ADA. Turunkan 6 sampai 8 Tujuan Pembelajaran (TP) terukur dari CP berikut (seimbang antara Semester Ganjil dan Genap):\n"""\n${referensiCP.slice(0, 15000)}\n"""`
+    : `\nDaftar ATP sudah tersedia di sistem, jadi kosongkan "tp_list" ([]). Fokus memetakan bulan & pekan tidak efektif dari Kaldik/RPE.`
+}
 
-Kembalikan HANYA objek JSON murni:
+ATURAN WAJIB:
+1. Ganjil berisi 6 bulan berurutan: Juli, Agustus, September, Oktober, November, Desember.
+2. Genap berisi 6 bulan berurutan: Januari, Februari, Maret, April, Mei, Juni.
+3. "jumlah_pekan" bernilai 4 atau 5 (standar 25 pekan per semester).
+4. "pekan_tidak_efektif" berupa array nomor minggu libur / MPLS / STS / SAS / SAT / bagi rapor sesuai Kaldik/RPE.
+5. Kembalikan HANYA objek JSON murni dengan struktur persis:
 {
   "ganjil": [
     { "nama": "Juli", "jumlah_pekan": 4, "pekan_tidak_efektif": [1, 2, 3], "keterangan": "Libur & MPLS" },
@@ -1226,15 +1368,23 @@ Kembalikan HANYA objek JSON murni:
     { "nama": "Mei", "jumlah_pekan": 4, "pekan_tidak_efektif": [4], "keterangan": "Persiapan SAT" },
     { "nama": "Juni", "jumlah_pekan": 4, "pekan_tidak_efektif": [1, 2, 3, 4], "keterangan": "SAT, Rapor & Libur" }
   ],
-  "tp_list": ${needGenerateTP ? `[{ "kode_tp": "TP-01", "semester": "Ganjil", "elemen": "...", "tujuan_pembelajaran": "Peserta didik mampu ...", "topik_materi": "...", "alokasi_jp": ${jpMinggu * 3} }]` : "[]"}
+  "tp_list": ${
+    needGenerateTP
+      ? `[
+    { "kode_tp": "TP-01", "semester": "Ganjil", "elemen": "Nama Elemen", "tujuan_pembelajaran": "Peserta didik mampu ...", "topik_materi": "Materi pokok...", "alokasi_jp": ${jpMinggu * 3} }
+  ]`
+      : "[]"
+  }
 }`;
 
-      const data = await callGeminiWithFallback(apiKey, {
+      const { data, modelUsed } = await callGeminiWithFallback(apiKey, {
         contents: [{ parts: [{ text: promptProta }] }],
         generationConfig: { temperature: 0.2, maxOutputTokens: 6144, responseMimeType: "application/json" },
       });
 
-      const parsed = extractJson(data.candidates?.[0]?.content?.parts?.[0]?.text || "{}", "{", "}");
+      const { text: rawText } = extractGeminiText(data, { expectJson: true });
+      const parsed = extractJson(rawText, "{", "}");
+
       const ganjilMonths = normalizeMonths(parsed?.ganjil, DEFAULT_MONTHS_GANJIL);
       const genapMonths = normalizeMonths(parsed?.genap, DEFAULT_MONTHS_GENAP);
       const finalTPList = parsedATP.length
@@ -1248,201 +1398,218 @@ Kembalikan HANYA objek JSON murni:
             alokasi_jp: Math.max(1, Number(t.alokasi_jp) || jpMinggu * 3),
           }));
 
-      const ganjilSched = buildSemesterSchedule(finalTPList.filter((t) => t.semester !== "Genap"), ganjilMonths, jpMinggu);
-      const genapSched = buildSemesterSchedule(finalTPList.filter((t) => t.semester === "Genap"), genapMonths, jpMinggu);
+      const ganjilSched = buildSemesterSchedule(finalTPList.filter((t) => t.semester !== "Genap"), ganjilMonths, jpMinggu, jpPert);
+      const genapSched = buildSemesterSchedule(finalTPList.filter((t) => t.semester === "Genap"), genapMonths, jpMinggu, jpPert);
+
       const lockedProtaHtml = renderProtaPromesTemplate({
-        meta: { mapel, kelas, fase, jpPerMinggu: jpMinggu, tahunAjaran: tahunAjaran || "2026/2027" },
+        meta: { mapel, kelas, fase, jpPerMinggu: jpMinggu, jpPerPertemuan: jpPert, tahunAjaran },
         ganjilSched, genapSched, showGanjil, showGenap,
       });
-      return new Response(JSON.stringify({ result: lockedProtaHtml }), { headers: { "Content-Type": "application/json" } });
+
+      const prosemMap = buildProsemMap(ganjilSched, genapSched, showGanjil, showGenap);
+      return jsonResponse({ result: lockedProtaHtml, prosemMap, modelUsed });
     }
 
-    // MODE 4: LKPD (TERKUNCI — MENDUKUNG ALL TP & SEMESTER + CATATAN TAMBAHAN)
-    if (isLKPD) {
-      const tpArr = Array.isArray(daftarTP) ? daftarTP : [];
-      const tpContextText = tpArr.length
-        ? tpArr
-            .map((t, idx) => `${idx + 1}. [${t.kode_tp || `TP-${idx + 1}`}] (Semester ${t.semester || semester || "-"}) ${t.tujuan_pembelajaran || "-"} | Materi: ${t.topik_materi || "-"} | Alokasi: ${t.alokasi_jp || "-"} JP`)
-            .join("\n")
-        : `Belum ada daftar ATP spesifik; turunkan aktivitas langsung dari CP berikut:\n${(referensiCP || "-").slice(0, 14000)}`;
-
-      const promptLKPD = `Anda adalah pakar kurikulum nasional Indonesia (Pembelajaran Mendalam / Deep Learning).
-Buatkan Lembar Kerja Peserta Didik (LKPD) siap cetak dengan spesifikasi:
+    // =========================================================================
+    // MODE 4: RPP / MODUL_AJAR / PPM (FORMAT TERKUNCI M5.LK2)
+    // =========================================================================
+    if (isPPM) {
+      const selectedDplPrompt = toList(dimensiDPL).join(", ");
+      const promptPPM = `Anda adalah pakar kurikulum nasional Indonesia (Pembelajaran Mendalam / Deep Learning).
+Isi konten Perencanaan Pembelajaran Mendalam (PPM) untuk:
 - Mata Pelajaran: ${mapel || "-"}
+- Satuan Pendidikan: ${satuanPendidikan || "-"}
+- Nama Penyusun / Guru: ${namaPenyusun || "-"}
 - Kelas / Fase: ${kelas || "-"} / ${fase || "-"}
-- Semester / Tahun Ajaran: ${semester || "Ganjil"} / ${tahunAjaran || "2026/2027"}
-- Cakupan TP: ${cakupanTP === "ALL_TP" ? `SEMUA TP (All TP) pada Semester ${semester || "Ganjil"}` : "TP Spesifik"}
-- Alokasi Waktu: ${alokasiWaktu || (jpPerMinggu ? `${jpPerMinggu} JP` : "-")}
-- Catatan Tambahan / Permintaan Khusus Guru: ${detail || "Sesuaikan dengan konteks kehidupan nyata peserta didik dan alat/bahan sederhana di sekolah."}
-
-DAFTAR TUJUAN PEMBELAJARAN YANG WAJIB DICAKUP:
-${tpContextText}
-${referensiRPP ? `\nACUAN RPP / PPM YANG SUDAH TERSIMPAN (JAGA KESELARASAN):\n${String(referensiRPP).slice(0, 3500)}` : ""}
+- Topik / Tema / Projek: ${temaProjek || topik || "-"}
+- Alokasi Waktu / JP: ${alokasiWaktu || (jpPerMinggu ? `${jpPerMinggu} JP/minggu` : "-")}
+- Semester / Tahun Ajaran: ${semester || "-"} / ${tahunAjaran}
+- Bidang / Program / Konsentrasi Keahlian (jika SMK): ${bidangKeahlian || "-"} / ${programKeahlian || "-"} / ${konsentrasiKeahlian || "-"}
+- Aspek IPAS (jika mapel Projek IPAS): ${aspekIpas || "-"}
+${kodeTP ? `- Kode TP: ${kodeTP}` : ""}
+${elemen ? `- Elemen: ${elemen}` : ""}
+${tujuanPembelajaran ? `- Tujuan Pembelajaran (Acuan Guru): ${tujuanPembelajaran}` : ""}
+${strategiModel ? `- Model / Strategi Pembelajaran: ${strategiModel}` : ""}
+${metodePembelajaran ? `- Metode Pembelajaran: ${metodePembelajaran}` : ""}
+${selectedDplPrompt ? `- Dimensi Profil Lulusan Pilihan Guru (WAJIB DIPAKAI): ${selectedDplPrompt}` : ""}
+${rincianPertemuanTeks ? `- Rincian Pertemuan dari Guru:\n${rincianPertemuanTeks.slice(0, 4000)}` : ""}
+- Catatan Tambahan Guru: ${detail || "-"}
+${cpElemen ? `\nCP ELEMEN TERKAIT:\n"""\n${cpElemen.slice(0, 6000)}\n"""` : ""}
+${referensiCP ? `\nWAJIB MENGACU PADA CP BERIKUT:\n"""\n${referensiCP.slice(0, 16000)}\n"""` : ""}
 
 ATURAN WAJIB:
-1. JANGAN gunakan tanda markdown (** atau #) di dalam nilai teks JSON.
-2. Jika Cakupan TP adalah All TP, rancang rangkaian aktivitas yang merangkum SELURUH TP tersebut secara berurutan (minimal 3 aktivitas: tahap Memahami, Mengaplikasi, dan Merefleksi; jika TP > 3, buat 1 aktivitas terpadu per kelompok TP atau per TP sehingga semua TP tersentuh).
-3. Prioritaskan instruksi khusus pada Catatan Tambahan Guru (misal kerja kelompok, praktik lapangan, studi kasus, proyek mini, atau konteks jurusan SMK).
-4. Kembalikan HANYA objek JSON murni:
+1. Isi semua kunci JSON secara mendalam, operasional, dan konkret (JANGAN gunakan markdown seperti ** atau # di dalam nilai teks).
+2. dimensi_profil_lulusan HANYA dipilih dari 8 opsi persis ini:
+   ["Keimanan dan Ketakwaan kepada Tuhan YME", "Kewargaan", "Penalaran Kritis", "Kreativitas", "Kolaborasi", "Kemandirian", "Kesehatan", "Komunikasi"]
+3. Pada pengalaman_belajar (awal, inti.memahami, inti.mengaplikasi, inti.merefleksi, penutup), tuliskan prinsip relevan (berkesadaran / bermakna / menggembirakan), cantumkan interaksi saling memuliakan, dan pastikan total angka "menit" konsisten dengan alokasi waktu.
+4. Pada asesmen_pembelajaran, selaraskan dengan konsep assessment as/for/of learning.
+5. Kembalikan HANYA objek JSON murni dengan struktur persis:
 {
-  "judul_lkpd": "...",
-  "alokasi_waktu": "...",
-  "tujuan_pembelajaran": ["..."],
-  "petunjuk_belajar": ["Langkah 1...", "Langkah 2...", "Langkah 3..."],
-  "stimulus_pemantik": "Wacana kontekstual singkat dan pertanyaan pemantik...",
-  "ringkasan_materi": "Ringkasan konsep esensial yang jelas dan padat...",
-  "alat_bahan": "Daftar alat, bahan, dan sumber belajar...",
-  "aktivitas_siswa": [
-    {
-      "tahap": "Memahami",
-      "judul": "...",
-      "instruksi": ["1...", "2..."],
-      "pertanyaan_tabel": "Pertanyaan analisis atau aspek yang harus diamati/diisi siswa..."
+  "judul_tema_projek": "...",
+  "identitas": { "bidang_keahlian": "-", "program_keahlian": "-", "konsentrasi_keahlian": "-", "aspek_ipas": "-", "tema_projek": "...", "prediksi_alokasi_waktu": "..." },
+  "identifikasi": { "peserta_didik": "...", "materi_pelajaran": "...", "dimensi_profil_lulusan": ["Penalaran Kritis", "Kolaborasi", "Komunikasi"], "alasan_dpl": "..." },
+  "desain_pembelajaran": { "capaian_pembelajaran": "...", "lintas_disiplin_ilmu": "...", "tujuan_pembelajaran": ["TP 1 ...", "TP 2 ..."], "topik_pembelajaran": "...", "praktik_pedagogis": "...", "kemitraan_pembelajaran": "...", "lingkungan_pembelajaran": "...", "pemanfaatan_digital": "..." },
+  "pengalaman_belajar": {
+    "awal": { "prinsip": "berkesadaran, bermakna, menggembirakan", "kegiatan": ["..."], "menit": 15 },
+    "inti": {
+      "memahami": { "prinsip": "berkesadaran, bermakna", "kegiatan": ["..."], "menit": 45 },
+      "mengaplikasi": { "prinsip": "bermakna, menggembirakan", "kegiatan": ["..."], "menit": 75 },
+      "merefleksi": { "prinsip": "berkesadaran, bermakna", "kegiatan": ["..."], "menit": 30 }
     },
-    {
-      "tahap": "Mengaplikasi",
-      "judul": "...",
-      "instruksi": ["1...", "2..."],
-      "pertanyaan_tabel": "..."
-    },
-    {
-      "tahap": "Merefleksi",
-      "judul": "...",
-      "instruksi": ["1...", "2..."],
-      "pertanyaan_tabel": "..."
-    }
-  ],
-  "refleksi_siswa": ["Apa hal baru terpenting yang kamu pelajari hari ini?", "Bagian mana yang masih membingungkan dan bagaimana rencanamu?", "Bagaimana penerapan materi ini dalam kehidupanmu?"],
-  "rubrik_lkpd": [
-    { "kriteria": "...", "skor_4": "...", "skor_3": "...", "skor_2": "...", "skor_1": "..." }
-  ]
+    "penutup": { "prinsip": "berkesadaran, bermakna, menggembirakan", "kegiatan": ["..."], "menit": 15 }
+  },
+  "asesmen_pembelajaran": { "awal": "...", "proses": "...", "akhir": "..." },
+  "lampiran": {
+    "instrumen_asesmen": "...",
+    "rubrik_penilaian": [{ "kriteria": "...", "skor_4": "...", "skor_3": "...", "skor_2": "...", "skor_1": "..." }],
+    "bahan_bacaan_catatan": "..."
+  }
 }`;
 
-      const data = await callGeminiWithFallback(apiKey, {
-        contents: [{ parts: [{ text: promptLKPD }] }],
-        generationConfig: { temperature: 0.35, maxOutputTokens: 8192, responseMimeType: "application/json" },
+      const { data, modelUsed } = await callGeminiWithFallback(apiKey, {
+        contents: [{ parts: [{ text: promptPPM }] }],
+        generationConfig: { temperature: 0.25, maxOutputTokens: 8192, responseMimeType: "application/json" },
       });
 
-      const lkpdJson = extractJson(data.candidates?.[0]?.content?.parts?.[0]?.text || "{}", "{", "}");
-      const lockedHtml = renderLKPDTemplate(lkpdJson, {
-        mapel, kelas, fase, semester: semester || "Ganjil", tahunAjaran: tahunAjaran || "2026/2027",
-        cakupanTP, daftarTP: tpArr, alokasiWaktu, topik,
+      const { text: rawText } = extractGeminiText(data, { expectJson: true });
+      const ppmJson = extractJson(rawText, "{", "}");
+
+      const lockedHtml = renderPPMTemplate(ppmJson, {
+        mapel, kelas, fase, jpPerMinggu, topik, kodeTP, cpElemen, tujuanPembelajaran, dimensiDPL,
+        namaPenyusun, nipGuru, satuanPendidikan, kepalaSekolah, nipKepsek, wakaKurikulum, nipWaka,
+        bidangKeahlian, programKeahlian, konsentrasiKeahlian, aspekIpas, temaProjek, alokasiWaktu, kotaTanggal,
       });
-      return new Response(JSON.stringify({ result: lockedHtml }), { headers: { "Content-Type": "application/json" } });
+
+      return jsonResponse({ result: lockedHtml, modelUsed });
     }
 
-    // MODE 5: ASESMEN (KISI-KISI + KARTU SOAL + NASKAH SOAL EXAMVIEW)
-    if (isAsesmen) {
-      const tpArr = Array.isArray(daftarTP) ? daftarTP : [];
-      const tpContextText = tpArr.length
-        ? tpArr
-            .map((t, idx) => `${idx + 1}. [${t.kode_tp || `TP-${idx + 1}`}] (Semester ${t.semester || semester || "-"}) ${t.tujuan_pembelajaran || "-"} | Materi: ${t.topik_materi || "-"}`)
-            .join("\n")
-        : `Belum ada daftar ATP spesifik; turunkan soal langsung dari CP berikut:\n${(referensiCP || "-").slice(0, 14000)}`;
-
-      const targetPG = jumlahPG !== undefined && jumlahPG !== "" ? Math.max(0, Number(jumlahPG)) : 10;
-      const targetUraian = jumlahUraian !== undefined && jumlahUraian !== "" ? Math.max(0, Number(jumlahUraian)) : 0;
-
-      const promptAsesmen = `Anda adalah ahli evaluasi & penulis soal profesional Kurikulum Nasional Indonesia.
-Susun satu paket asesmen terpadu (bahan baku otomatis untuk Kisi-Kisi, Kartu Soal, dan Naskah Soal ExamView) dengan spesifikasi:
+    // =========================================================================
+    // MODE 5: LKPD
+    // =========================================================================
+    if (isLKPD) {
+      const promptLKPD = `Anda adalah asisten kurikulum dan perancang pembelajaran mendalam Indonesia.
+Buatkan **LEMBAR KERJA PESERTA DIDIK (LKPD)** siap cetak dengan rincian:
 - Mata Pelajaran: ${mapel || "-"}
 - Kelas / Fase: ${kelas || "-"} / ${fase || "-"}
-- Semester / Tahun Ajaran: ${semester || "Ganjil"} / ${tahunAjaran || "2026/2027"}
-- Jenis Asesmen: ${jenisAsesmen || "Sumatif"}
-- Cakupan TP: ${cakupanTP === "ALL_TP" ? `SEMUA TP (All TP) pada Semester ${semester || "Ganjil"} — sebarkan soal secara proporsional ke seluruh TP` : "TP Spesifik"}
-- Target Jumlah Soal Default: ${targetPG} Pilihan Ganda (PG) dan ${targetUraian} Uraian/Esai
-- Distribusi Tingkat Kesulitan: ${tingkatKesulitan || "Proporsional (Mudah 30%, Sedang 50%, HOTS/Sukar 20%)"}
-- CATATAN OPSIONAL / PERINTAH KHUSUS GURU (PRIORITAS UTAMA): ${detail || "Tidak ada catatan tambahan."}
+- Semester / Tahun Ajaran: ${semester || "-"} / ${tahunAjaran}
+- Satuan Pendidikan / Guru: ${satuanPendidikan || "-"} / ${namaPenyusun || "-"}
+- Kode TP / Tujuan Pembelajaran: ${kodeTP || "-"} — ${tujuanPembelajaran || "-"}
+- Topik / Materi Pokok: ${topik || "-"}
+- Alokasi Waktu: ${alokasiWaktu || "-"}
+- Catatan Tambahan Guru: ${detail || "-"}
+${referensiRPP ? `\nREFERENSI MODUL AJAR / RPP:\n"""\n${referensiRPP.slice(0, 10000)}\n"""` : ""}
+${referensiCP ? `\nACUAN CP:\n"""\n${referensiCP.slice(0, 10000)}\n"""` : ""}
 
-DAFTAR TUJUAN PEMBELAJARAN YANG WAJIB DIUJI:
-${tpContextText}
+SUSUNAN WAJIB LKPD (FORMAT HTML RAPI):
+1. Judul LKPD & Tabel Identitas (Nama/Kelompok, Kelas, Hari/Tanggal, Mapel, Tujuan Pembelajaran, Alokasi Waktu).
+2. Petunjuk Belajar Peserta Didik.
+3. Ringkasan Konsep Kunci / Stimulus Kontekstual.
+4. Aktivitas Belajar Terstruktur (Memahami -> Mengaplikasi -> Merefleksi) lengkap dengan tabel/ruang jawaban untuk ditulis siswa.
+5. Pertanyaan Refleksi Diri & Kriteria Penilaian Ringkas (skala 1–4).
 
-ATURAN WAJIB (SANGAT PENTING):
-1. Jika CATATAN OPSIONAL GURU menyebutkan instruksi spesifik tentang tipe/jenis soal (misalnya: ubah jadi Pilihan Ganda 4 opsi, tambahkan Benar-Salah, fokus HOTS/studi kasus/AKM, sesuaikan konteks jurusan SMK, atau ubah jumlah soal), PRIORITASKAN instruksi guru tersebut.
-2. Untuk setiap soal Pilihan Ganda ("bentuk": "PG"):
-   - WAJIB memiliki 5 opsi jawaban (A, B, C, D, E), kecuali guru meminta 4 opsi di catatan tambahan.
-   - Teks opsi TIDAK boleh diawali huruf "A. ", "B. ", dst. (tulis teks murninya saja).
-   - "kunci" WAJIB berupa 1 huruf kapital saja: "A", "B", "C", "D", atau "E".
-   - Variasikan posisi kunci jawaban secara acak & merata (jangan selalu A atau B).
-3. Untuk soal Benar-Salah (jika diminta guru): "bentuk": "BENAR_SALAH", "opsi": {"A": "Benar", "B": "Salah"}, "kunci": "A" atau "B".
-4. Untuk soal Uraian/Esai (jika target > 0 atau diminta guru): "bentuk": "URAIAN", "opsi": {}, "kunci": ringkasan kunci jawaban & pedoman penskoran.
-5. Buat "materi", "indikator_soal", dan "pembahasan" padat & jelas (masing-masing 1 kalimat efektif) agar seluruh butir soal selesai tanpa terpotong.
-6. JANGAN gunakan tanda markdown (** atau #) di dalam nilai teks JSON, dan JANGAN awali "pertanyaan" dengan nomor urut ("1. ").
-7. Kembalikan HANYA objek JSON murni:
-{
-  "judul_asesmen": "...",
-  "butir_soal": [
-    {
-      "kode_tp": "TP-01",
-      "tujuan_pembelajaran": "Ringkasan TP terkait",
-      "materi": "Materi pokok ringkas",
-      "indikator_soal": "Disajikan ..., peserta didik dapat ...",
-      "level_kognitif": "C4 / Relational",
-      "bentuk": "PG",
-      "pertanyaan": "Pertanyaan jelas tanpa nomor urut...",
-      "opsi": {
-        "A": "Teks opsi A tanpa awalan huruf",
-        "B": "Teks opsi B",
-        "C": "Teks opsi C",
-        "D": "Teks opsi D",
-        "E": "Teks opsi E"
-      },
-      "kunci": "B",
-      "pembahasan": "Penjelasan singkat mengapa kunci benar.",
-      "skor": 1
+ATURAN FORMAT OUTPUT:
+1. Tulis langsung isi dokumen dalam format HTML bersih menggunakan tag <h3>, <h4>, <p>, <ul>, <ol>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>.
+2. JANGAN gunakan markdown seperti \`\`\`html, **, atau #.
+3. Jangan membuat Kop Surat di bagian atas.`;
+
+      const { data, modelUsed } = await callGeminiWithFallback(apiKey, {
+        contents: [{ parts: [{ text: promptLKPD }] }],
+        generationConfig: { temperature: 0.3, maxOutputTokens: 8192 },
+      });
+
+      const { text: rawHtml, truncated } = extractGeminiText(data, { expectJson: false });
+      let htmlResult = stripCodeFences(rawHtml, "html");
+      if (truncated) {
+        htmlResult += `<p style="color:#b45309;"><em>Catatan: Output AI mencapai batas panjang maksimal (MAX_TOKENS). Periksa kelengkapan bagian akhir dokumen.</em></p>`;
+      }
+      return jsonResponse({ result: htmlResult, modelUsed, truncated });
     }
-  ]
+
+    // =========================================================================
+    // MODE 6: ASESMEN (JSON -> HTML + EXAMVIEW TXT + cleanAnswerKey)
+    // =========================================================================
+    if (isAsesmen) {
+      const daftarTPText = formatPayloadValue(daftarTP || daftarATP);
+      const promptAsesmen = `Anda adalah pakar evaluasi dan penyusun soal Kurikulum Nasional Indonesia.
+Susun instrumen asesmen dalam format JSON dengan rincian:
+- Jenis / Bentuk Asesmen: ${jenisAsesmen}
+- Mata Pelajaran: ${mapel || "-"}
+- Kelas / Fase: ${kelas || "-"} / ${fase || "-"}
+- Semester / Tahun Ajaran: ${semester || "-"} / ${tahunAjaran}
+- Cakupan TP: ${cakupanTP || "-"}
+- Topik / Materi Pokok: ${topik || "-"}
+- Tingkat Kesulitan: ${tingkatKesulitan}
+- Komposisi Wajib:
+  * Pilihan Ganda (PG): tepat ${jumlahPG} butir
+  * Benar/Salah: tepat ${jumlahBS} butir
+  * Uraian: tepat ${jumlahUraian} butir
+- Catatan Tambahan Guru: ${detail || "-"}
+${daftarTPText ? `\nDAFTAR TP:\n"""\n${daftarTPText.slice(0, 6000)}\n"""` : ""}
+${referensiRPP ? `\nREFERENSI MODUL AJAR / RPP:\n"""\n${referensiRPP.slice(0, 8000)}\n"""` : ""}
+${referensiCP ? `\nACUAN CP:\n"""\n${referensiCP.slice(0, 10000)}\n"""` : ""}
+
+ATURAN WAJIB:
+1. Untuk Pilihan Ganda: opsi berisi 4–5 pilihan tanpa duplikasi, dan "kunci" HANYA satu huruf kapital ("A"–"E").
+2. Untuk Benar/Salah: "kunci" diisi "A" untuk Benar atau "B" untuk Salah (atau kata "Benar"/"Salah").
+3. Untuk Uraian: sertakan "rubrik_jawaban" operasional dan "skor".
+4. Jangan gunakan markdown (** atau #) di dalam nilai teks.
+5. Jika suatu jenis soal berjumlah 0, kembalikan array kosong [].
+6. Kembalikan HANYA objek JSON murni dengan struktur persis:
+{
+  "judul": "...",
+  "kisi_kisi": [{ "kode_tp": "TP-01", "indikator": "...", "bentuk": "PG", "level": "C3 / Relational" }],
+  "pilihan_ganda": [{ "kode_tp": "TP-01", "level": "C2", "pertanyaan": "...", "opsi": ["Pilihan A", "Pilihan B", "Pilihan C", "Pilihan D", "Pilihan E"], "kunci": "A", "pembahasan": "..." }],
+  "benar_salah": [{ "kode_tp": "TP-01", "level": "C2", "pernyataan": "...", "kunci": "Benar", "pembahasan": "..." }],
+  "uraian": [{ "kode_tp": "TP-01", "level": "C4", "pertanyaan": "...", "rubrik_jawaban": "...", "skor": 10 }]
 }`;
 
-      const data = await callGeminiWithFallback(apiKey, {
+      const { data, modelUsed } = await callGeminiWithFallback(apiKey, {
         contents: [{ parts: [{ text: promptAsesmen }] }],
         generationConfig: { temperature: 0.3, maxOutputTokens: 8192, responseMimeType: "application/json" },
       });
 
-      const asesmenJson = extractJson(data.candidates?.[0]?.content?.parts?.[0]?.text || "{}", "{", "}");
-      const bundle = renderAsesmenBundle(asesmenJson, {
-        mapel, kelas, fase, semester: semester || "Ganjil", tahunAjaran: tahunAjaran || "2026/2027",
-        jenisAsesmen: jenisAsesmen || "Sumatif",
+      const { text: rawText } = extractGeminiText(data, { expectJson: true });
+      const parsed = extractJson(rawText, "{", "}");
+
+      const { html, examViewText, soalItems } = renderAsesmenTemplate(parsed, {
+        mapel, kelas, fase, semester: semester || "-", tahunAjaran, jenisAsesmen, cakupanTP,
       });
 
-      return new Response(
-        JSON.stringify({
-          result: bundle.fullHtml,
-          kisi_html: bundle.kisiHtml,
-          kartu_html: bundle.kartuHtml,
-          naskah_html: bundle.naskahHtml,
-          examview_txt: bundle.examviewTxt,
-          total_soal: bundle.totalSoal,
-        }),
-        { headers: { "Content-Type": "application/json" } }
-      );
+      return jsonResponse({ result: html, examViewText, soalItems, modelUsed });
     }
 
-    // MODE 6: RPE & DOKUMEN HTML UMUM LAINNYA
+    // =========================================================================
+    // MODE 7: RPE & DOKUMEN UMUM LAINNYA
+    // =========================================================================
     let instruksiKhusus = "";
-    if (jenis === "RPE") {
+    if (isRPE) {
+      const jpRpe = jpPerMinggu || 2;
       instruksiKhusus = `
 Buatkan dokumen resmi **RINCIAN PEKAN EFEKTIF (RPE)** dengan spesifikasi:
-- Mata Pelajaran: ${mapel}
+- Mata Pelajaran: ${mapel || "-"}
 - Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
-- Tahun Ajaran / Semester: ${tahunAjaran || "2026/2027"} / Semester ${semester || "Ganjil"}
-- Alokasi Waktu: ${jpPerMinggu || 2} JP per minggu
+- Tahun Ajaran / Semester: ${tahunAjaran} / Semester ${semester || "Ganjil"}
+- Alokasi Waktu: ${jpRpe} JP per minggu
 - Jadwal Mengajar Guru: ${jadwalTeks || "Sesuai jadwal reguler"}
 - Referensi Kalender Pendidikan (Kaldik): ${kaldikTeks || "Gunakan kalender pendidikan standar Kemendikdasmen semester berjalan"}
 - Catatan Tambahan Guru: ${detail || "-"}
 
 SUSUNAN WAJIB DOKUMEN RPE (DALAM TABEL HTML RAPI):
 1. Identitas Mata Pelajaran (Mapel, Fase/Kelas, Semester, Tahun Ajaran, Jumlah JP/Minggu).
-2. Tabel I: Perhitungan Jumlah Pekan dalam Satu Semester (No, Nama Bulan, Jumlah Pekan, Pekan Tidak Efektif, Pekan Efektif, Keterangan).
-3. Tabel II: Rincian Pekan Tidak Efektif (No, Bulan, Kegiatan/Libur/Ujian/MPLS/Asesmen, Jumlah Pekan).
-4. Tabel III: Perhitungan Jam Pelajaran (JP) Efektif.
+2. Tabel I: Perhitungan Jumlah Pekan dalam Satu Semester (Kolom: No, Nama Bulan, Jumlah Pekan, Pekan Tidak Efektif, Pekan Efektif, Keterangan).
+3. Tabel II: Rincian Pekan Tidak Efektif (Kolom: No, Bulan, Kegiatan / Libur / Ujian / MPLS / Asesmen, Jumlah Pekan).
+4. Tabel III: Perhitungan Jam Pelajaran (JP) Efektif:
+   - Jumlah Pekan Efektif = ... pekan
+   - Jumlah Jam Pelajaran Efektif = (Jumlah Pekan Efektif × ${jpRpe} JP) = ... JP
+   - Cadangan / Remedial / Pengayaan = ... JP
+   - Jam Efektif untuk Materi Pokok = ... JP
 5. Distribusi Alokasi Waktu Materi Berdasarkan CP:
 ${referensiCP ? referensiCP.slice(0, 12000) : "Sesuaikan dengan ruang lingkup materi umum."}`;
     } else {
       instruksiKhusus = `
-Buatkan dokumen "${jenis}" dengan rincian:
-- Mata Pelajaran: ${mapel}
-- Kelas / Fase: ${kelas || ""} ${fase || ""}
+Buatkan dokumen "${jenis || "Perangkat Pembelajaran"}" dengan rincian:
+- Mata Pelajaran: ${mapel || "-"}
+- Kelas / Fase: ${kelas || "-"} / ${fase || "-"}
 - Topik / Materi Pokok: ${topik || "-"}
 - Catatan Tambahan: ${detail || "Sesuaikan dengan standar kurikulum terbaru"}
 ${referensiCP ? `\nWAJIB MENGACU PADA CP BERIKUT:\n"""\n${referensiCP.slice(0, 20000)}\n"""` : ""}`;
@@ -1452,16 +1619,22 @@ ${referensiCP ? `\nWAJIB MENGACU PADA CP BERIKUT:\n"""\n${referensiCP.slice(0, 2
 ${instruksiKhusus}
 
 ATURAN FORMAT OUTPUT (SANGAT PENTING):
-1. Tulis langsung isi dokumen dalam format HTML bersih menggunakan tag <h3>, <p>, <ul>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>.
-2. JANGAN gunakan tanda markdown seperti \`\`\`html atau ** atau #.
-3. Jangan membuat Kop Surat di bagian paling atas karena Kop Surat Gambar akan dipasang otomatis oleh sistem saat dicetak/diunduh ke Word.`;
+1. Tulis langsung isi dokumen dalam format HTML bersih menggunakan tag <h3>, <h4>, <p>, <ul>, <ol>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>.
+2. JANGAN gunakan markdown seperti \`\`\`html atau ** atau #.
+3. Jangan membuat Kop Surat di bagian paling atas karena Kop Surat Gambar akan dipasang otomatis oleh sistem saat dicetak/diunduh ke Word. Mulai langsung dari judul dokumen.`;
 
-    const data = await callGeminiWithFallback(apiKey, { contents: [{ parts: [{ text: prompt }] }] });
-    let htmlResult = data.candidates?.[0]?.content?.parts?.[0]?.text || "<p>Tidak ada hasil.</p>";
-    htmlResult = htmlResult.replace(/```html|```/gi, "").trim();
+    const { data, modelUsed } = await callGeminiWithFallback(apiKey, {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { maxOutputTokens: 8192 },
+    });
 
-    return new Response(JSON.stringify({ result: htmlResult }), { headers: { "Content-Type": "application/json" } });
+    const { text: rawHtml, truncated } = extractGeminiText(data, { expectJson: false });
+    let htmlResult = stripCodeFences(rawHtml, "html");
+    if (truncated) {
+      htmlResult += `<p style="color:#b45309;"><em>Catatan: Output AI mencapai batas panjang maksimal (MAX_TOKENS). Periksa kelengkapan bagian akhir dokumen.</em></p>`;
+    }
+    return jsonResponse({ result: htmlResult, modelUsed, truncated });
   } catch (err) {
-    return new Response(JSON.stringify({ error: err.message }), { status: 500, headers: { "Content-Type": "application/json" } });
+    return jsonResponse({ error: err?.message || "Terjadi kesalahan pada server AI." }, 500);
   }
 }
