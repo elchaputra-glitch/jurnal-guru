@@ -1,55 +1,18 @@
-// =============================================================================
+// =====================================================================
 // FILE: functions/api/ai.js
-// Kotak Digital Pak El — Cloudflare Pages Function (Backend Gemini AI)
-// =============================================================================
-
-async function callGeminiWithFallback(apiKey, payload) {
-  const models = ["gemini-3.5-flash-lite", "gemini-3.5-flash"];
-  let lastError = "Server AI sedang sibuk.";
-
-  for (const model of models) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-
-      const data = await response.json();
-      if (response.ok) return data;
-
-      lastError = data.error?.message || lastError;
-      const isBusy =
-        response.status === 503 ||
-        response.status === 429 ||
-        /high demand|overloaded|unavailable|try again/i.test(lastError);
-
-      if (!isBusy) throw new Error(lastError);
-      await new Promise((r) => setTimeout(r, 1500));
-    }
-  }
-
-  throw new Error(
-    "Server Gemini AI sedang sangat padat (high demand). Silakan tunggu 1-2 menit lalu klik proses ulang."
-  );
-}
-
-function extractGeminiText(data) {
-  const parts = data?.candidates?.[0]?.content?.parts || [];
-  return parts.map((p) => p.text || "").join("").trim();
-}
+// Kotak Digital Pak El — Backend AI Cloudflare Pages Function
+// Mendukung: RPE, ATP (Taksonomi SOLO), PROTA_PROMES (+ sync JP JSON),
+//            RPP (Pembelajaran Mendalam + 8 DPL + LK 2/3), LKPD,
+//            ASESMEN (Multi-bentuk + KKTP + Kisi-kisi), ANALISIS_NILAI
+// =====================================================================
 
 export async function onRequestPost(context) {
   try {
     const apiKey = context.env.GEMINI_API_KEY;
     if (!apiKey) {
-      return new Response(
-        JSON.stringify({
-          error: "GEMINI_API_KEY belum dipasang di pengaturan Cloudflare Pages.",
-        }),
-        { status: 500, headers: { "Content-Type": "application/json" } }
+      return jsonResponse(
+        { error: "GEMINI_API_KEY belum dipasang di Cloudflare Pages (Settings -> Variables and Secrets)." },
+        500
       );
     }
 
@@ -59,369 +22,492 @@ export async function onRequestPost(context) {
       mapel,
       kelas,
       fase,
+      sekolah,
+      namaGuru,
       jpPerMinggu,
-      menitPerJP,
-      alokasiJPTP,
+      jpPerPertemuan,
+      frekuensiMinggu,
+      menitPerJp,
+      polaPertemuan,
+      totalJpTp,
+      jpAtpAsli,
       jumlahPertemuan,
+      rincianPertemuanTeks,
+      sumberJp,
       semester,
       tahunAjaran,
-      namaSekolah,
-      namaGuru,
-      nipGuru,
       jadwalTeks,
       kaldikTeks,
+      rpeTeks,
       referensiCP,
-      referensiRPE,
-      daftarATP,
-      kodeTP,
+      catatanKonteks,
+      daftarTP,
+      kodeTp,
       elemen,
-      cpElemen,
+      topik,
       tujuanPembelajaran,
+      levelSolo,
       strategiModel,
       metodePembelajaran,
-      dimensiDPL,
-      topik,
-      jumlahTP,
+      rppKonteks,
+      bentukAsesmen,
+      pendekatanKktp,
+      jumlahSoal,
+      kktpNilai,
+      ringkasanNilai,
       detail,
     } = body;
 
-    const jpInput = Number(jpPerMinggu) || 0;
+    // Urutan model cadangan otomatis jika salah satu sedang high demand
+    const primaryModel = context.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const MODEL_CANDIDATES = [
+      primaryModel,
+      "gemini-3.5-flash",
+      "gemini-2.5-flash",
+      "gemini-2.5-flash-lite",
+    ].filter((m, idx, arr) => m && arr.indexOf(m) === idx);
 
-    // =========================================================================
-    // MODE 1: ANALISIS CP -> ATP (JSON TERSTRUKTUR 7 KOLOM)
-    // =========================================================================
-    if (jenis === "ATP") {
-      if (!referensiCP || !referensiCP.trim()) {
-        return new Response(
-          JSON.stringify({
-            error: "Dokumen CP untuk mata pelajaran ini masih kosong. Lengkapi dulu di Submenu 1.",
-          }),
-          { status: 400, headers: { "Content-Type": "application/json" } }
-        );
-      }
-      if (jpInput <= 0) {
-        return new Response(
-          JSON.stringify({
-            error: "Jumlah JP per minggu wajib diisi terlebih dahulu pada data Mata Pelajaran atau Jadwal Guru.",
-          }),
-          { status: 400, headers: { "Content-Type": "application/json" } }
-        );
-      }
+    let prompt = "";
+    let wantJson = false;
 
-      const targetJumlah = jumlahTP
-        ? `Buat tepat ${jumlahTP} Tujuan Pembelajaran (TP).`
-        : `Pecah seluruh ruang lingkup CP secara proporsional menjadi 6 sampai 10 Tujuan Pembelajaran (TP) yang menuntaskan 1 fase secara utuh (Semester Ganjil dan Genap).`;
-
-      const promptATP = `Anda adalah pakar kurikulum nasional Indonesia (Kepka BSKAP No. 046/H/KR/2025 & Panduan Pembelajaran dan Asesmen).
-Susun Alur Tujuan Pembelajaran (ATP) untuk:
-- Mata Pelajaran: ${mapel}
-- Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
-- Alokasi Waktu (murni dari input pengajar): ${jpInput} JP per minggu
-- Tema Terapan / Fokus Konteks per Elemen: ${topik || "Sesuaikan konteks lingkungan & kehidupan peserta didik"}
-- Catatan Tambahan Guru: ${detail || "-"}
-
-TEKS CAPAIAN PEMBELAJARAN (CP):
-"""
-${referensiCP.slice(0, 12000)}
-"""
-
-ATURAN PENYUSUNAN ATP:
-1. ${targetJumlah}
-2. ATP bersifat SATU alur linier yang logis (dari sederhana ke kompleks), tuntas satu fase, dan tidak bercabang.
-3. Beri "kode_tp" berurutan (TP-01, TP-02, dst.).
-4. "tujuan_pembelajaran" wajib memuat 2 komponen utama: Kompetensi (kemampuan konkret + tahap berpikir Taksonomi SOLO: Unistructural, Multistructural, Relational, Extended Abstract) dan Lingkup Materi (konsep utama CP + tema terapan jurusan).
-5. Isi properti dengan ringkas dan padat:
-   - "elemen": Nama Elemen / Aspek CP.
-   - "capaian_pembelajaran": Kutipan inti CP pada elemen tersebut (maksimal 2 kalimat ringkas).
-   - "tujuan_pembelajaran": Rumusan lengkap TP.
-   - "topik_materi": Materi pokok & tema terapan kontekstualnya.
-   - "strategi_model": Model pembelajaran (misal: Project Based Learning, Problem Based Learning, Discovery Learning, Inquiry Learning).
-   - "metode_pembelajaran": Metode pembelajaran konkret (misal: Observasi, Eksperimen, Diskusi, Studi Kasus, Presentasi).
-   - "alokasi_jp": Angka kelipatan ${jpInput}.
-   - "semester": "Ganjil" atau "Genap".
-
-Kembalikan array JSON berisi objek dengan properti: urutan, kode_tp, semester, elemen, capaian_pembelajaran, level_solo, tujuan_pembelajaran, topik_materi, strategi_model, metode_pembelajaran, alokasi_jp.`;
-
-      const data = await callGeminiWithFallback(apiKey, {
-        contents: [{ parts: [{ text: promptATP }] }],
-        generationConfig: {
-          temperature: 0.35,
-          maxOutputTokens: 8192,
-          responseMimeType: "application/json",
-        },
-      });
-
-      let rawText = extractGeminiText(data) || "[]";
-      rawText = rawText.replace(/```json|```/gi, "").trim();
-
-      let parsed;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch (e) {
-        const firstBracket = rawText.indexOf("[");
-        const lastBracket = rawText.lastIndexOf("]");
-        if (firstBracket !== -1 && lastBracket !== -1) {
-          parsed = JSON.parse(rawText.slice(firstBracket, lastBracket + 1));
-        } else {
-          throw new Error(
-            "Respons AI tidak berbentuk JSON valid. Coba isi Target Jumlah TP dengan angka 6 atau 8 lalu klik Proses ulang."
-          );
-        }
-      }
-
-      let items = [];
-      if (Array.isArray(parsed)) items = parsed;
-      else if (parsed && typeof parsed === "object") {
-        const foundArray = Object.values(parsed).find((val) => Array.isArray(val));
-        if (foundArray) items = foundArray;
-      }
-
-      if (!items.length) {
-        throw new Error(
-          "AI tidak menemukan butir TP dari teks CP. Pastikan teks CP di Submenu 1 sudah terisi lengkap."
-        );
-      }
-
-      return new Response(JSON.stringify({ items }), {
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    // =========================================================================
-    // MODE 2: MODUL AJAR / RPP PEMBELAJARAN MENDALAM (SIAP VERIFIKASI LK 2 & LK 3)
-    // =========================================================================
-    if (jenis === "MODUL_AJAR" || jenis === "RPP") {
-      const jpTotalTP = Number(alokasiJPTP) || jpInput;
-      if (jpTotalTP <= 0) {
-        return new Response(
-          JSON.stringify({
-            error: "Alokasi JP TP atau JP per minggu belum diisi. Lengkapi input JP terlebih dahulu.",
-          }),
-          { status: 400, headers: { "Content-Type": "application/json" } }
-        );
-      }
-
-      const durasiPerJP = Number(menitPerJP) > 0 ? Number(menitPerJP) : 45;
-      const jmlPertemuan =
-        Number(jumlahPertemuan) > 0
-          ? Number(jumlahPertemuan)
-          : jpInput > 0
-            ? Math.max(1, Math.ceil(jpTotalTP / jpInput))
-            : 1;
-      const totalMenit = jpTotalTP * durasiPerJP;
-      const menitPerPertemuan = Math.round(totalMenit / jmlPertemuan);
-      const sekolahFinal = (namaSekolah || "").trim() || "[Nama Satuan Pendidikan dari Profil]";
-      const penyusunFinal = (namaGuru || "").trim() || "[Nama Guru dari Profil]";
-      const daftarDPL =
-        Array.isArray(dimensiDPL) && dimensiDPL.length
-          ? dimensiDPL.join(", ")
-          : "Pilih dimensi yang paling relevan dari 8 DPL (Keimanan & Ketakwaan terhadap Tuhan YME, Kewargaan, Penalaran Kritis, Kreativitas, Kolaborasi, Kemandirian, Kesehatan, Komunikasi)";
-
-      const promptModul = `Anda adalah ahli kurikulum nasional Indonesia dan pendamping supervisi Pembelajaran Mendalam (Deep Learning).
-Susun MODUL AJAR / RPP PEMBELAJARAN MENDALAM yang operasional, mendalam, dan SIAP DIVERIFIKASI sesuai instrumen LK 2 (Umpan Balik OJT Pembelajaran Mendalam) dan LK 3 (Observasi Implementasi & Refleksi Perencanaan Pembelajaran) — TANPA poin/skor/bobot angka penilaian pada instrumen verifikasi.
-
-DATA UTAMA (WAJIB DIGUNAKAN PERSIS, JANGAN MENGGANTI NAMA SEKOLAH):
-- Satuan Pendidikan: ${sekolahFinal}
-- Nama Penyusun: ${penyusunFinal} ${nipGuru ? `(NIP. ${nipGuru})` : ""}
-- Tahun Ajaran / Semester: ${tahunAjaran || "2026/2027"} / Semester ${semester || "Ganjil"}
-- Mata Pelajaran: ${mapel}
-- Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
-- Kode TP: ${kodeTP || "-"}
-- Elemen / Aspek: ${elemen || "-"}
-- Capaian Pembelajaran (CP — acuan Kepka BSKAP No. 046/H/KR/2025): ${cpElemen || (referensiCP ? referensiCP.slice(0, 3000) : "-")}
-- Tujuan Pembelajaran (TP): ${tujuanPembelajaran || topik || "-"}
-- Topik / Tema Terapan Kontekstual: ${topik || "-"}
-- Model / Strategi Pembelajaran: ${strategiModel || "Sesuaikan karakteristik TP & materi"}
-- Metode Pembelajaran: ${metodePembelajaran || "Diskusi, Observasi, Praktik/Eksperimen, Presentasi"}
-- Dimensi Profil Lulusan (8 DPL — Permendikdasmen No. 10/2025): ${daftarDPL}
-- Alokasi Waktu (berdasarkan input pengajar): ${jpTotalTP} JP (${jmlPertemuan} pertemuan x +/-${menitPerPertemuan} menit, @ ${durasiPerJP} menit/JP, total ${totalMenit} menit)
-- Catatan Tambahan / Konteks Jurusan / Kebutuhan Kelas: ${detail || "-"}
-
-ATURAN MUTLAK:
-1. DILARANG mencantumkan "SMAN 1 Lawang" atau nama sekolah lain selain "${sekolahFinal}".
-2. DILARANG mencantumkan angka skor/poin (misal 32/32, skala 1-4, persentase skor, atau bobot nilai verifikasi) pada daftar verifikasi LK 2, LK 3, maupun pengingat observasi.
-3. Pembagian menit di Kegiatan Awal + Inti + Penutup pada setiap pertemuan WAJIB tepat berjumlah ${menitPerPertemuan} menit (total seluruh pertemuan = ${totalMenit} menit).
-4. Semua aktivitas harus nyata, operasional, kontekstual, dan tidak klise.
-
-STRUKTUR WAJIB DOKUMEN (FORMAT HTML BERSIH):
-<h3>MODUL AJAR / RPP PEMBELAJARAN MENDALAM</h3>
-
-<h4>A. IDENTIFIKASI</h4>
-Sajikan dalam tabel 2 kolom berisi:
-- Identitas Umum: Satuan Pendidikan (${sekolahFinal}), Penyusun, Tahun Ajaran/Semester, Mata Pelajaran, Fase/Kelas, Kode TP, Alokasi Waktu (${jpTotalTP} JP / ${jmlPertemuan} pertemuan @ ${durasiPerJP} menit/JP = ${totalMenit} menit).
-- 8 Dimensi Profil Lulusan (DPL) yang Dikuatkan: Cantumkan dimensi terpilih disertai penjelasan konkret cara menguatkannya di kelas.
-- Analisis Peserta Didik: (1) Pengetahuan awal, (2) Keterampilan dasar, (3) Potensi kesulitan belajar dan strategi antisipasinya.
-- Materi Esensial, Media, & Sumber Belajar: Spesifik dan relevan dengan topik/tema terapan.
-
-<h4>B. DESAIN PEMBELAJARAN</h4>
-Sajikan dalam tabel 2 kolom berisi:
-- Elemen & Capaian Pembelajaran (CP): Kutipan CP terkait.
-- Tujuan Pembelajaran (TP): Rumusan utuh Kompetensi + Lingkup Materi.
-- Topik Pembelajaran & Lintas Disiplin Ilmu: Keterkaitan konkret dengan mata pelajaran/konsentrasi keahlian lain.
-- Praktik Pedagogis: Model dan metode yang selaras dengan TP dan karakteristik materi.
-- Kemitraan Pembelajaran: Kolaborasi nyata (orang tua, komunitas, praktisi/DU-DI, atau guru lintas mapel) dalam kegiatan/asesmen.
-- Lingkungan Pembelajaran: Rinci (1) Ruang fisik, (2) Ruang virtual (bila dipakai), dan (3) Budaya belajar yang dibangun.
-- Pemanfaatan Digital: Perangkat/aplikasi spesifik dalam langkah belajar maupun asesmen.
-
-<h4>C. PENGALAMAN BELAJAR (LANGKAH PEMBELAJARAN)</h4>
-Rinci per pertemuan (Pertemuan 1 s.d. ${jmlPertemuan}, masing-masing tepat ${menitPerPertemuan} menit) dalam tabel berkolom: Tahap & Alokasi Waktu (menit), Deskripsi Aktivitas Guru & Murid, Penanda PM & Prinsip. Setiap pertemuan wajib memuat:
-1. Kegiatan Awal (+/-10-15% waktu): Orientasi hangat, apersepsi kontekstual, motivasi, asesmen awal singkat, penyampaian TP & manfaatnya.
-2. Kegiatan Inti (+/-70-75% waktu): Mengikuti sintaks model pembelajaran terpilih dengan penanda eksplisit:
-   - [MEMAHAMI] — mengonstruksi pengetahuan dari sumber/fenomena nyata.
-   - [MENGAPLIKASI] — menerapkan konsep untuk memecahkan persoalan kontekstual.
-   - [MEREFLEKSI] — mengevaluasi dan memaknai proses serta hasil belajar.
-   Serta penanda prinsip [Berkesadaran / Mindful], [Bermakna / Meaningful], [Menggembirakan / Joyful], dan contoh interaksi saling memuliakan (Guru-Murid, Murid-Guru, Murid-Murid secara verbal & nonverbal).
-3. Kegiatan Penutup (+/-10-15% waktu): Refleksi bersama murid & guru, simpulan materi esensial, umpan balik penguatan, dan tindak lanjut.
-
-<h4>D. ASESMEN PEMBELAJARAN & KKTP</h4>
-1. Asesmen Diagnostik (Awal): Bentuk instrumen dan contoh pertanyaan pemetaan kesiapan awal.
-2. Asesmen Formatif (Proses — KKTP Deskripsi Kriteria): Aktivitas pengamatan/umpan balik selama belajar beserta tabel Checklist Deskripsi Kriteria (Kriteria Bukti Ketercapaian | Tercapai | Belum Tercapai | Umpan Balik / Tindak Lanjut).
-3. Asesmen Sumatif (Akhir — KKTP Interval Nilai 0-100): Bentuk tes/produk/unjuk kerja beserta tabel Interval Nilai (0-40: Belum mencapai / remedial seluruh bagian; 41-60: Hampir mencapai / remedial bagian diperlukan; 61-80: Sudah mencapai TP; 81-100: Sudah mencapai TP / pengayaan). Jika tugas berupa projek/unjuk kerja, tambahkan rubrik singkat 4 tahap (Baru Berkembang, Layak, Cakap, Mahir).
-
-<h4>E. LAMPIRAN VERIFIKASI KESIAPAN MENGAJAR (TANPA POIN / SKOR)</h4>
-1. Checklist Kesiapan Umpan Balik (Acuan LK 2 — Siap Diverifikasi): Tabel berkolom No | Aspek / Indikator Pengamatan (Desain Pembelajaran, Kerangka Pembelajaran, Pengalaman Memahami-Mengaplikasi-Merefleksi, Prinsip Berkesadaran-Bermakna-Menggembirakan, Interaksi Saling Memuliakan Verbal & Nonverbal, dan Asesmen) | Status Kesiapan (Siap) | Bukti / Lokasi di RPP.
-2. Lembar Observasi Implementasi & Refleksi (Acuan LK 3 — Siap Pakai Observer): Tabel kosong berkolom Aspek Pengamatan (Keselarasan, Kerangka Pembelajaran, Langkah & Prinsip PM, Asesmen) | Bukti Pembelajaran (Diisi Observer) | Catatan / Umpan Balik, diikuti tabel refleksi guru (Pelajaran & Faktor Pendukung | Hal Belum Memuaskan & Penghambat | Rencana Tindak Lanjut).
-3. Pengingat Saku Saat Mengajar di Kelas: 6-8 poin praktis tindakan guru agar pelaksanaan kelas selaras dengan modul ajar ini.
-
-ATURAN OUTPUT:
-Langsung tulis tag HTML bersih (<h3>, <h4>, <p>, <ul>, <ol>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>, <strong>, <em>) tanpa pembungkus markdown (\`\`\`html) dan tanpa Kop Surat.`;
-
-      const data = await callGeminiWithFallback(apiKey, {
-        contents: [{ parts: [{ text: promptModul }] }],
-        generationConfig: {
-          temperature: 0.45,
-          maxOutputTokens: 8192,
-        },
-      });
-
-      let htmlResult = extractGeminiText(data) || "<p>Tidak ada hasil.</p>";
-      htmlResult = htmlResult.replace(/```html|```/gi, "").trim();
-
-      return new Response(JSON.stringify({ result: htmlResult }), {
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    // =========================================================================
-    // MODE 3: GENERATOR DOKUMEN HTML (RPE, PROTA/PROMES, LKPD, ASESMEN)
-    // =========================================================================
-    let instruksiKhusus = "";
-
+    // -----------------------------------------------------------------
+    // 1. RPE (Rincian Pekan Efektif)
+    // -----------------------------------------------------------------
     if (jenis === "RPE") {
-      const jpTeks = jpInput > 0 ? `${jpInput} JP per minggu` : "Sesuai input jadwal pengajar";
-      instruksiKhusus = `
-Buatkan dokumen resmi RINCIAN PEKAN EFEKTIF (RPE) dengan spesifikasi:
-- Satuan Pendidikan: ${namaSekolah || "-"}
+      prompt = `Anda adalah asisten administrasi & kurikulum guru profesional di Indonesia (Kurikulum Nasional / Pembelajaran Mendalam).
+Buatkan dokumen resmi RINCIAN PEKAN EFEKTIF (RPE) dengan data berikut:
+- Sekolah: ${sekolah || "-"}
+- Nama Guru: ${namaGuru || "-"}
 - Mata Pelajaran: ${mapel}
 - Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
 - Tahun Ajaran / Semester: ${tahunAjaran || "2026/2027"} / Semester ${semester || "Ganjil"}
-- Alokasi Waktu (murni input pengajar): ${jpTeks}
+- JP per Minggu: ${jpPerMinggu || 2} JP
+- JP tiap Pertemuan: ${jpPerPertemuan || 2} JP (${frekuensiMinggu || "sesuai jadwal"})
+- Durasi 1 JP: ${menitPerJp || 45} menit
+- Pola Pertemuan: ${polaPertemuan || "Merata " + (jpPerPertemuan || 2) + " JP/pertemuan"}
 - Jadwal Mengajar Guru: ${jadwalTeks || "Sesuai jadwal reguler"}
-- Referensi Kalender Pendidikan (Kaldik): ${kaldikTeks || "Gunakan kalender pendidikan standar Kemendikdasmen semester berjalan"}
-- Catatan Tambahan Guru: ${detail || "-"}
+- Referensi Kalender Pendidikan (Kaldik): ${kaldikTeks || "Gunakan kalender pendidikan standar Kemendikdasmen (Ganjil: Juli-Desember, Genap: Januari-Juni)"}
+- Catatan Tambahan: ${detail || "-"}
 
-SUSUNAN WAJIB DOKUMEN RPE (DALAM TABEL HTML RAPI):
-1. Identitas Mata Pelajaran (Mapel, Fase/Kelas, Semester, Tahun Ajaran, Jumlah JP/Minggu).
-2. Tabel I: Perhitungan Jumlah Pekan dalam Satu Semester (No, Nama Bulan, Jumlah Pekan, Pekan Tidak Efektif, Pekan Efektif, Keterangan).
-3. Tabel II: Rincian Pekan Tidak Efektif (No, Bulan, Kegiatan / Libur / Ujian / MPLS / Asesmen, Jumlah Pekan).
-4. Tabel III: Perhitungan Jam Pelajaran (JP) Efektif menggunakan tepat ${jpInput > 0 ? jpInput : "[JP input guru]"} JP per minggu.
-5. Distribusi Alokasi Waktu Materi Berdasarkan CP:
-${referensiCP ? referensiCP.slice(0, 10000) : "Sesuaikan dengan ruang lingkup materi umum."}`;
-    } else if (
-      jenis === "PROTA_PROMES" ||
-      jenis === "PROTA" ||
-      jenis === "PROMES_GANJIL" ||
-      jenis === "PROMES_GENAP"
-    ) {
-      if (jpInput <= 0) {
-        return new Response(
-          JSON.stringify({
-            error: "Jumlah JP per minggu belum diisi. Lengkapi dulu di Submenu 1 (Mapel) atau Submenu 2 (Jadwal Guru).",
-          }),
-          { status: 400, headers: { "Content-Type": "application/json" } }
-        );
-      }
+SUSUNAN WAJIB (dalam tag HTML bersih, tanpa markdown):
+1. Judul <h3>RINCIAN PEKAN EFEKTIF (RPE)</h3>
+2. Tabel Identitas Mata Pelajaran (Sekolah, Guru, Mapel, Fase/Kelas, Semester, Tahun Ajaran, JP/Minggu, JP/Pertemuan, Durasi/JP).
+3. Tabel I: Perhitungan Jumlah Pekan dalam Satu Semester (Kolom: No, Bulan, Jumlah Pekan, Pekan Tidak Efektif, Pekan Efektif, Keterangan). Pastikan penjumlahan tepat.
+4. Tabel II: Rincian Pekan Tidak Efektif (Kolom: No, Bulan, Kegiatan / MPLS / STS / SAS / Libur / Agenda Sekolah, Jumlah Pekan).
+5. Tabel III: Perhitungan Jam Pelajaran (JP) Efektif & Estimasi Pertemuan:
+   - Jumlah Pekan Efektif = ... pekan
+   - Total JP Efektif = Pekan Efektif x ${jpPerMinggu || 2} JP = ... JP
+   - Estimasi Jumlah Pertemuan Efektif = Total JP Efektif / ${jpPerPertemuan || 2} JP = ... pertemuan
+   - Cadangan / Remedial / Pengayaan / Asesmen = ... JP
+   - JP Efektif untuk Materi Pokok (ATP/Prosem) = ... JP
+6. Distribusi Alokasi Waktu Ringkas Berdasarkan CP berikut:
+${referensiCP ? referensiCP.slice(0, 12000) : "Sesuaikan dengan lingkup materi umum."}`;
+    }
 
-      const daftarTPText =
-        Array.isArray(daftarATP) && daftarATP.length
-          ? daftarATP
-              .map(
-                (tp, i) =>
-                  `${i + 1}. [${tp.kode_tp || `TP-${i + 1}`}] (Semester ${tp.semester}, ${tp.alokasi_jp} JP) | Elemen: ${tp.elemen} | Materi: ${tp.topik_materi} | TP: ${tp.tujuan_pembelajaran}`
-              )
-              .join("\n")
-          : "Belum ada data ATP tersimpan, turunkan sementara dari CP.";
+    // -----------------------------------------------------------------
+    // 2. ATP (Analisis CP -> JSON Array 7 Kolom berbasis Taksonomi SOLO)
+    // -----------------------------------------------------------------
+    else if (jenis === "ATP") {
+      wantJson = true;
+      prompt = `Anda adalah pakar kurikulum nasional Indonesia (Kepka BSKAP No. 046/H/KR/2025) dan Pembelajaran Mendalam berbasis Taksonomi SOLO.
+Analisis teks Capaian Pembelajaran (CP) berikut lalu turunkan menjadi daftar Alur Tujuan Pembelajaran (ATP) yang berurutan secara logis untuk 1 tahun ajaran (Semester Ganjil dan Genap).
 
-      const bagianDiminta =
-        jenis === "PROTA"
-          ? "Susun PROGRAM TAHUNAN (PROTA) saja secara lengkap."
-          : jenis === "PROMES_GANJIL"
-            ? "Susun PROGRAM SEMESTER (PROMES) SEMESTER GANJIL (Juli - Desember) saja secara lengkap."
-            : jenis === "PROMES_GENAP"
-              ? "Susun PROGRAM SEMESTER (PROMES) SEMESTER GENAP (Januari - Juni) saja secara lengkap."
-              : "Susun dokumen lengkap berisi BAGIAN I: PROGRAM TAHUNAN (PROTA), BAGIAN II: PROGRAM SEMESTER (PROMES) GANJIL (Juli - Desember), dan BAGIAN III: PROGRAM SEMESTER (PROMES) GENAP (Januari - Juni).";
+DATA INPUT:
+- Mata Pelajaran: ${mapel}
+- Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
+- JP per Minggu: ${jpPerMinggu || 2} JP
+- JP tiap Pertemuan: ${jpPerPertemuan || 2} JP (${frekuensiMinggu || "-"})
+- Durasi per JP: ${menitPerJp || 45} menit
+- Catatan Konteks / Tema Terapan Jurusan: ${catatanKonteks || detail || "-"}
+- Referensi Pagu RPE: ${rpeTeks ? rpeTeks.slice(0, 3500) : "Gunakan estimasi realistis ~18 pekan efektif per semester (disesuaikan JP/minggu)."}
 
-      instruksiKhusus = `
-${bagianDiminta}
+TEKS CP:
+"""
+${(referensiCP || "").slice(0, 18000)}
+"""
 
-IDENTITAS MATA PELAJARAN:
-- Satuan Pendidikan: ${namaSekolah || "-"}
+ATURAN PENTING:
+1. Total JP per semester harus realistis terhadap pagu JP efektif (sekitar ${Number(jpPerMinggu || 2) * 16} s.d. ${Number(jpPerMinggu || 2) * 18} JP per semester).
+2. Alokasi JP tiap TP sebaiknya kelipatan dari JP tiap pertemuan (${jpPerPertemuan || 2} JP) bila memungkinkan agar rapi saat dijadwalkan.
+3. Urutkan level Taksonomi SOLO secara bertahap: "Unistructural", "Multistructural", "Relational", "Extended Abstract".
+4. Kembalikan HANYA JSON murni valid berbentuk:
+{
+  "items": [
+    {
+      "kode_tp": "TP-01",
+      "semester": "Ganjil",
+      "elemen": "Nama Elemen / Aspek IPAS",
+      "capaian_pembelajaran": "Ringkasan kalimat CP elemen terkait",
+      "level_solo": "Multistructural",
+      "tujuan_pembelajaran": "Peserta didik mampu ...",
+      "topik_materi": "Judul materi pokok / tema terapan",
+      "strategi_model": "Project Based Learning (PjBL)",
+      "metode_pembelajaran": "Diskusi, Observasi, Praktik",
+      "alokasi_jp": 12
+    }
+  ]
+}
+Jangan sertakan teks di luar JSON.`;
+    }
+
+    // -----------------------------------------------------------------
+    // 3. PROTA_PROMES (+ output JSON mapping JP Prosem per TP)
+    // -----------------------------------------------------------------
+    else if (jenis === "PROTA_PROMES") {
+      wantJson = true;
+      const listTpText = Array.isArray(daftarTP)
+        ? daftarTP
+            .map(
+              (tp, i) =>
+                `${i + 1}. [${tp.kode_tp || "TP-0" + (i + 1)}] (${tp.semester || "Ganjil"}) | Alokasi Terkondisi Prosem: ${tp.jp_prosem ?? tp.alokasi_jp} JP (ATP awal: ${tp.alokasi_jp} JP) | JP/pertemuan: ${jpPerPertemuan || 2} JP | Topik: ${tp.topik_materi} | TP: ${tp.tujuan_pembelajaran}`
+            )
+            .join("\n")
+        : "-";
+
+      prompt = `Anda adalah ahli penyusunan Program Tahunan (Prota) dan Program Semester (Promes) Kurikulum Nasional Indonesia.
+Buatkan dokumen PROTA & PROMES yang lengkap, rapi, dan 100% konsisten jamnya untuk:
+- Sekolah: ${sekolah || "-"}
+- Guru: ${namaGuru || "-"}
 - Mata Pelajaran: ${mapel}
 - Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
 - Tahun Ajaran: ${tahunAjaran || "2026/2027"}
-- Alokasi Waktu per Minggu (murni input pengajar): ${jpInput} JP
-- Jadwal Mengajar Guru: ${jadwalTeks || "Sesuai jadwal reguler"}
-- Referensi Kaldik & Pekan Tidak Efektif: ${kaldikTeks || "Gunakan kalender pendidikan nasional (MPLS Juli, STS Okt/Mar, SAS Des, SAT Jun, Libur Semester)"}
-- Catatan Tambahan Guru: ${detail || "-"}
+- Cakupan Semester: ${semester || "Ganjil & Genap"}
+- JP per Minggu: ${jpPerMinggu || 2} JP
+- JP tiap Pertemuan: ${jpPerPertemuan || 2} JP (${frekuensiMinggu || "-"})
+- Pola Pertemuan: ${polaPertemuan || "Merata " + (jpPerPertemuan || 2) + " JP/pertemuan"}
+- Menit per JP: ${menitPerJp || 45} menit
+- Jadwal Guru: ${jadwalTeks || "-"}
+- Catatan Kaldik / Pekan Tidak Efektif: ${kaldikTeks || "Standar nasional (MPLS, STS, SAS/SAT, Libur Semester, Libur Hari Raya)"}
+- Ringkasan RPE: ${rpeTeks ? rpeTeks.slice(0, 3000) : "-"}
+- Instruksi Tambahan Guru: ${detail || "-"}
 
-DATA ALUR TUJUAN PEMBELAJARAN (ATP) YANG WAJIB DIJADIKAN DASAR UTAMA:
-${daftarTPText}
+DAFTAR TP & ALOKASI JP (GUNAKAN ANGKA "Alokasi Terkondisi Prosem" SEBAGAI ACUAN UTAMA):
+${listTpText}
 
-${referensiRPE ? `RINGKASAN RPE TERSIMPAN SEBAGAI ACUAN PAGU JP:\n${referensiRPE.slice(0, 4000)}\n` : ""}
-
-ATURAN WAJIB KESEIMBANGAN JP & FORMAT TABEL:
-1. Gunakan tepat ${jpInput} JP per minggu efektif (jangan mengasumsikan angka lain).
-2. PASKAN TOTAL JP: Total alokasi JP seluruh TP dalam 1 semester WAJIB sama dengan kapasitas KBM (Pekan Efektif x ${jpInput} JP). Tidak boleh ada satu pun pekan efektif yang kosong/bernilai 0. Jika kelebihan JP, tambahkan ke JP tiap TP secara merata; jika kekurangan JP, pangkas JP dari TP terbesar atau kurangi TP terakhir agar KBM tidak berat.
-3. Untuk Tabel Prota: Kolom No, Semester, Kode & Tujuan Pembelajaran (TP), Materi Pokok, Alokasi Waktu (JP), Jumlah Pertemuan (Alokasi JP / ${jpInput} JP), serta baris jumlah total.
-4. Untuk Tabel Matriks Promes: Kolom No, Kode & TP / Materi, Alokasi JP, dan 6 bulan (masing-masing minggu 1-5). Isi sel minggu efektif dengan ${jpInput} (kecuali penyesuaian sisa akhir), tandai pekan tidak efektif (MPLS, STS, SAS, LHB, RPR, CAD, LIB) beserta legenda.`;
-    } else {
-      instruksiKhusus = `
-Buatkan dokumen "${jenis}" dengan rincian:
-- Satuan Pendidikan: ${namaSekolah || "-"}
-- Mata Pelajaran: ${mapel}
-- Kelas / Fase: ${kelas || ""} ${fase || ""}
-- Alokasi Waktu: ${jpInput > 0 ? `${jpInput} JP/minggu` : "-"}
-- Topik / Materi Pokok: ${topik || "-"}
-- Catatan Tambahan: ${detail || "Sesuaikan dengan standar kurikulum terbaru"}
-${referensiCP ? `\nWAJIB MENGACU PADA CP BERIKUT:\n"""\n${referensiCP.slice(0, 15000)}\n"""` : ""}`;
+ATURAN WAJIB:
+1. Di dalam HTML ("html"):
+   - Jangan buat Kop Surat di atas (dipasang otomatis oleh sistem).
+   - Mulai dengan <h3>PROGRAM TAHUNAN (PROTA)</h3> berisi tabel: No, Semester, Elemen/Aspek, Kode TP, Tujuan Pembelajaran, Materi Pokok, Alokasi Waktu (JP), Estimasi Pertemuan (@ ${jpPerPertemuan || 2} JP). Sertakan baris TOTAL JP per semester dan total 1 tahun.
+   - Dilanjutkan <h3>PROGRAM SEMESTER (PROMES)</h3> (buat tabel Ganjil Juli-Desember dan/atau Genap Januari-Juni sesuai cakupan). Setiap bulan WAJIB dipecah kolom Minggu ke-1 s.d. ke-5 (M1, M2, M3, M4, M5).
+   - Di sel minggu aktif, tuliskan JP yang dijalankan minggu tersebut (contoh: "6" atau "3+3" untuk 2 pertemuan @ 3 JP) sehingga jumlah seluruh angka di baris TP TEPAT sama dengan Alokasi JP Terkondisi Prosem pada TP tersebut!
+   - Tandai sel pekan tidak efektif (MPLS, STS, SAS, Libur) dengan style background-color:#fee2e2;text-align:center;color:#991b1b;font-size:10px;.
+2. Kembalikan JSON valid dengan struktur:
+{
+  "html": "<h3>PROGRAM TAHUNAN (PROTA)</h3> ... seluruh tabel HTML tanpa backtick markdown ...",
+  "prosemMap": [
+    {
+      "kode_tp": "TP-01",
+      "semester": "Ganjil",
+      "jp_prosem": 12,
+      "jp_per_pertemuan": ${Number(jpPerPertemuan || 2)},
+      "pertemuan_prosem": 4,
+      "catatan": "Minggu 2-3 Juli (2x pertemuan/minggu @ 3 JP)"
+    }
+  ]
+}
+Pastikan setiap TP pada daftar input masuk ke "prosemMap" dengan angka "jp_prosem" yang 100% IDENTIK dengan angka di tabel HTML Prosem Anda, dan "pertemuan_prosem" = jumlah tatap muka riil sesuai ${jpPerPertemuan || 2} JP/pertemuan!`;
     }
 
-    const prompt = `Anda adalah asisten administrasi dan kurikulum guru profesional di Indonesia (Kurikulum Nasional / Pembelajaran Mendalam).
-${instruksiKhusus}
+    // -----------------------------------------------------------------
+    // 4. RPP / MODUL AJAR PEMBELAJARAN MENDALAM (8 DPL + LK 2 & LK 3)
+    // -----------------------------------------------------------------
+    else if (jenis === "RPP") {
+      const totalJpNum = Number(totalJpTp || 6);
+      const jppNum = Number(jpPerPertemuan || 2);
+      const jpmNum = Number(jpPerMinggu || jppNum);
+      const mntNum = Number(menitPerJp || 45);
+      const nPertemuan = Number(jumlahPertemuan || Math.ceil(totalJpNum / jppNum));
+      const totalMenit = totalJpNum * mntNum;
 
-ATURAN FORMAT OUTPUT (SANGAT PENTING):
-1. Tulis langsung isi dokumen dalam format HTML bersih menggunakan tag <h3>, <h4>, <p>, <ul>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>.
-2. JANGAN gunakan tanda markdown seperti \`\`\`html atau ** atau #.
-3. Jangan membuat Kop Surat di bagian paling atas karena Kop Surat Gambar akan dipasang otomatis saat dicetak/diunduh ke Word. Mulai langsung dari judul dokumen.`;
+      prompt = `Anda adalah pakar perancangan Modul Ajar / RPP Pembelajaran Mendalam (Deep Learning) Kemendikdasmen Indonesia.
+Susunlah MODUL AJAR / RPP PEMBELAJARAN MENDALAM lengkap yang memenuhi 100% kriteria Instrumen Penilaian Modul Ajar SMA/SMK (Bagian A-D, 33 Aspek), 8 Dimensi Profil Lulusan (8 DPL), serta LK 2 & LK 3 OJT Pembelajaran Mendalam.
 
-    const data = await callGeminiWithFallback(apiKey, {
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.35,
-        maxOutputTokens: 8192,
-      },
-    });
+IDENTITAS & ALOKASI WAKTU WAJIB (DIKUNCI DARI PROSEM & PENGATURAN GURU — JANGAN DIUBAH!):
+- Satuan Pendidikan: ${sekolah || "-"}
+- Nama Guru: ${namaGuru || "-"}
+- Mata Pelajaran: ${mapel}
+- Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
+- Tahun Ajaran / Semester: ${tahunAjaran || "2026/2027"} / Semester ${semester || "Ganjil"}
+- Kode TP: ${kodeTp || "-"}
+- Elemen / Aspek: ${elemen || "-"}
+- Topik / Materi Pokok: ${topik || "-"}
+- Tujuan Pembelajaran (TP): ${tujuanPembelajaran || "-"}
+- Level Taksonomi SOLO: ${levelSolo || "-"}
+- Model / Strategi Pembelajaran: ${strategiModel || "Discovery Learning"}
+- Metode Pembelajaran: ${metodePembelajaran || "Diskusi kelompok, observasi, presentasi"}
+- Sumber Angka JP: ${sumberJp || "Disinkronkan dari Prosem"} ${jpAtpAsli && Number(jpAtpAsli) !== totalJpNum ? `(ATP awal: ${jpAtpAsli} JP -> Dikondisikan Prosem menjadi ${totalJpNum} JP!)` : ""}
+- JP per Minggu: ${jpmNum} JP/minggu (${frekuensiMinggu || "-"})
+- JP tiap Pertemuan: ${jppNum} JP/pertemuan
+- Pola Pertemuan: ${polaPertemuan || "Standar " + jppNum + " JP/pertemuan"}
+- Total Alokasi JP TP: ${totalJpNum} JP
+- Durasi 1 JP: ${mntNum} menit
+- TOTAL WAKTU: ${totalJpNum} JP x ${mntNum} menit = ${totalMenit} menit
+- JUMLAH PERTEMUAN / KEGIATAN PEMBELAJARAN (KP): ${nPertemuan} Pertemuan
+- RINCIAN WAJIB TIAP PERTEMUAN:
+${rincianPertemuanTeks || `${nPertemuan} pertemuan @ ${jppNum} JP (${jppNum * mntNum} menit/pertemuan)`}
+- Catatan Tambahan Guru: ${detail || "-"}
 
-    let htmlResult = extractGeminiText(data) || "<p>Tidak ada hasil.</p>";
-    htmlResult = htmlResult.replace(/```html|```/gi, "").trim();
+REFERENSI CP:
+${referensiCP ? referensiCP.slice(0, 8000) : "Sesuaikan dengan TP yang diberikan."}
 
-    return new Response(JSON.stringify({ result: htmlResult }), {
-      headers: { "Content-Type": "application/json" },
-    });
+ATURAN KETAT KONSISTENSI JP & KEGIATAN PEMBELAJARAN (KP):
+1. DILARANG memakai angka JP ATP lama (${jpAtpAsli || totalJpNum} JP) jika berbeda dari Total Alokasi JP TP (${totalJpNum} JP). WAJIB gunakan ${totalJpNum} JP di seluruh bagian dokumen!
+2. DILARANG menggabungkan seluruh JP menjadi 1 pertemuan raksasa (seperti 270 menit). Setiap pertemuan WAJIB sesuai rincian di atas (misalnya 3 JP = 135 menit untuk IPAS).
+3. Jumlah Kegiatan Pembelajaran (KP) WAJIB TEPAT ${nPertemuan} Pertemuan (Pertemuan 1 sampai Pertemuan ${nPertemuan}). Total menit Awal + Inti + Penutup pada SETIAP pertemuan harus sama persis dengan durasi pertemuan tersebut!
+
+STRUKTUR WAJIB DOKUMEN HTML:
+<h3>MODUL AJAR / RPP PEMBELAJARAN MENDALAM</h3>
+<h4>A. IDENTIFIKASI</h4>
+- Tabel Identitas lengkap (Sekolah, Guru, Mapel, Fase/Kelas, Semester, Tahun Ajaran, Kode TP, Alokasi Waktu: "${totalJpNum} JP (${nPertemuan} Pertemuan; ${jpmNum} JP/minggu, ${jppNum} JP/pertemuan, ${mntNum} menit/JP = ${totalMenit} menit)").
+- Kesiapan Peserta Didik (pengetahuan awal, keterampilan dasar, potensi kesulitan belajar).
+- Karakteristik Materi Pelajaran (materi esensial, media & sumber belajar).
+- 8 Dimensi Profil Lulusan (8 DPL): tandai & jelaskan dimensi yang dikuatkan dari: Keimanan & Ketakwaan terhadap Tuhan YME, Kewargaan, Penalaran Kritis, Kreativitas, Kolaborasi, Kemandirian, Kesehatan, Komunikasi.
+
+<h4>B. DESAIN PEMBELAJARAN</h4>
+- Capaian Pembelajaran (CP) & Elemen/Aspek
+- Lintas Disiplin Ilmu
+- Tujuan Pembelajaran (TP) terukur + indikator Taksonomi SOLO (${levelSolo || "-"})
+- Topik Pembelajaran & Rekap Pemetaan Pertemuan (Tabel ringkas: Pertemuan ke-, Fokus Materi/KP, JP, Durasi Menit) — harus ${nPertemuan} baris!
+- Praktik Pedagogis (Model: ${strategiModel || "-"}, Metode: ${metodePembelajaran || "-"})
+- Kemitraan Pembelajaran (orang tua/komunitas/DUDI/guru lintas mapel)
+- Lingkungan Pembelajaran (ruang fisik, ruang virtual, budaya belajar positif)
+- Pemanfaatan Digital konkret
+
+<h4>C. PENGALAMAN BELAJAR (KEGIATAN PEMBELAJARAN / KP — ${nPertemuan} PERTEMUAN)</h4>
+Buat subbagian terstruktur untuk SETIAP pertemuan (Pertemuan 1 s.d. Pertemuan ${nPertemuan}) dengan pembagian waktu eksplisit dalam menit:
+- Pendahuluan / Kegiatan Awal (orientasi, doa, apersepsi, motivasi, penyampaian TP & asesmen awal)
+- Kegiatan Inti (runtut sesuai sintaks ${strategiModel || "model belajar"}, memuat pengalaman belajar Memahami, Mengaplikasi, Merefleksi, tandai eksplisit prinsip Berkesadaran (Mindful), Bermakna (Meaningful), Menggembirakan (Joyful), serta interaksi saling memuliakan Guru-Murid & Murid-Murid)
+- Kegiatan Penutup (refleksi peserta didik & guru, kesimpulan, umpan balik, tindak lanjut)
+Pastikan jumlah menit Awal + Inti + Penutup tiap pertemuan = durasi riil pertemuan itu!
+
+<h4>D. ASESMEN PEMBELAJARAN & TINDAK LANJUT</h4>
+- Asesmen Awal / Diagnostik (sebelum belajar) + instrumen singkat
+- Asesmen Formatif (proses belajar + mekanisme umpan balik + Checklist Deskripsi Kriteria Tercapai/Belum Tercapai)
+- Asesmen Sumatif (akhir TP + Rubrik / Interval Nilai 0-100 skala 1-4 selaras TP)
+- Rencana Remedial & Pengayaan
+
+<h4>E. LAMPIRAN RINGKAS: SAKU OBSERVASI & VERIFIKASI MANDIRI (LK 2 & LK 3)</h4>
+- Tabel Checklist Verifikasi Mandiri (Identifikasi, Desain, Pengalaman Belajar Mindful-Meaningful-Joyful, Asesmen & Umpan Balik).
+- Tips singkat keterlaksanaan observasi kelas (manajemen waktu ${jppNum} JP = ${jppNum * mntNum} menit per tatap muka).
+
+ATURAN FORMAT OUTPUT:
+Tulis langsung dalam HTML bersih (<h3>, <h4>, <p>, <ul>, <ol>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>, <strong>, <em>). Jangan pakai markdown backtick html atau ** atau #. Jangan buat Kop Surat.`;
+    }
+
+    // -----------------------------------------------------------------
+    // 5. LKPD (Lembar Kerja Peserta Didik dari RPP)
+    // -----------------------------------------------------------------
+    else if (jenis === "LKPD") {
+      prompt = `Anda adalah desainer media ajar & LKPD kreatif untuk Kurikulum Nasional (Pembelajaran Mendalam).
+Buatkan LEMBAR KERJA PESERTA DIDIK (LKPD) siap cetak berdasarkan data berikut:
+- Sekolah: ${sekolah || "-"}
+- Guru: ${namaGuru || "-"}
+- Mata Pelajaran: ${mapel}
+- Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
+- Topik / Judul: ${topik || "-"}
+- Tujuan Pembelajaran: ${tujuanPembelajaran || "-"}
+- Alokasi Waktu Pertemuan: ${jpPerPertemuan || 2} JP (${Number(jpPerPertemuan || 2) * Number(menitPerJp || 45)} menit)
+- Referensi RPP / Materi:
+${rppKonteks ? rppKonteks.slice(0, 10000) : "Sesuaikan dengan topik di atas."}
+- Catatan Tambahan: ${detail || "-"}
+
+SUSUNAN WAJIB HTML BERSIH:
+1. <h3>LEMBAR KERJA PESERTA DIDIK (LKPD)</h3>
+2. Kotak Identitas Kelompok / Nama Siswa / Kelas / Tanggal / Alokasi Waktu.
+3. Tujuan Pembelajaran & Petunjuk Pengerjaan.
+4. Pengantar / Stimulus Kontekstual (Mindful & Meaningful).
+5. Aktivitas 1 (Memahami — eksplorasi konsep/observasi/tabel isian).
+6. Aktivitas 2 (Mengaplikasi — diskusi kelompok/praktik/pemecahan masalah nyata).
+7. Aktivitas 3 (Merefleksi — refleksi diri & kesimpulan kelompok, Joyful).
+8. Tabel Rubrik Penilaian Singkat (Skala 1-4 / Tercapai-Belum Tercapai) & Ruang Umpan Balik Guru.
+
+Jangan pakai backtick html atau markdown. Mulai langsung dari <h3>.`;
+    }
+
+    // -----------------------------------------------------------------
+    // 6. ASESMEN (Multi-bentuk + Kisi-kisi + KKTP + Instrumen)
+    // -----------------------------------------------------------------
+    else if (jenis === "ASESMEN") {
+      prompt = `Anda adalah ahli evaluasi & asesmen pembelajaran Kurikulum Nasional (Panduan Pembelajaran dan Asesmen Kemendikdasmen).
+Buatkan paket PERANGKAT ASESMEN lengkap siap pakai:
+- Sekolah: ${sekolah || "-"}
+- Guru: ${namaGuru || "-"}
+- Mata Pelajaran: ${mapel}
+- Fase / Kelas: ${fase || "-"} / ${kelas || "-"}
+- Semester / Tahun Ajaran: ${semester || "Ganjil"} / ${tahunAjaran || "2026/2027"}
+- Topik / TP yang Dinilai: ${topik || "-"} | ${tujuanPembelajaran || "-"}
+- Bentuk Asesmen: ${bentukAsesmen || "Tes Tulis (Pilihan Ganda & Uraian)"}
+- Pendekatan KKTP: ${pendekatanKktp || "Interval Nilai (0-100)"}
+- Jumlah Soal / Butir Tugas: ${jumlahSoal || 10}
+- Catatan Tambahan / Level Kognitif: ${detail || "Variasikan tingkat kesulitan C2-C5 / SOLO Multistructural hingga Extended Abstract."}
+
+SUSUNAN WAJIB HTML BERSIH:
+1. <h3>PERANGKAT ASESMEN PEMBELAJARAN</h3>
+2. Identitas Asesmen (Mapel, Kelas/Fase, Topik/TP, Bentuk Tes, Pendekatan KKTP).
+3. Tabel Kisi-Kisi Asesmen (No, Tujuan Pembelajaran, Indikator Soal/Tugas, Level Kognitif/SOLO, Bentuk Asesmen, Nomor Soal/Bobot).
+4. Naskah Soal / Lembar Tugas / Skenario Projek atau Lisan (lengkap & jelas sesuai bentuk "${bentukAsesmen || "Tes Tulis"}").
+5. Kunci Jawaban / Panduan Jawaban / Contoh Produk Ideal.
+6. Instrumen Penilaian & Kriteria KKTP (${pendekatanKktp || "Interval Nilai 0-100"}) beserta tabel konversi nilai & rencana tindak lanjut (Remedial & Pengayaan).
+
+Jangan pakai backtick html atau markdown. Mulai langsung dari <h3>.`;
+    }
+
+    // -----------------------------------------------------------------
+    // 7. ANALISIS_NILAI (Kekuatan, Kelemahan & Tindak Lanjut Pedagogis)
+    // -----------------------------------------------------------------
+    else if (jenis === "ANALISIS_NILAI") {
+      prompt = `Anda adalah konsultan pedagogis & evaluator hasil belajar siswa di Indonesia.
+Analisis rekap data penilaian berikut untuk guru:
+- Sekolah: ${sekolah || "-"}
+- Mata Pelajaran: ${mapel}
+- Kelas: ${kelas || "Semua Kelas"}
+- Batas KKTP: ${kktpNilai || 75}
+- Rekap Data Nilai:
+${ringkasanNilai || "-"}
+- Catatan Tambahan Guru / Refleksi Jurnal: ${detail || "-"}
+
+Buatkan laporan HTML bersih berisi:
+1. <h3>LAPORAN ANALISIS HASIL BELAJAR & TINDAK LANJUT</h3>
+2. Ringkasan Statistik Kelas (rata-rata, tertinggi, terendah, persentase ketuntasan).
+3. Kekuatan Peserta Didik (aspek/komponen nilai mana yang paling menonjol).
+4. Kelemahan / Area yang Perlu Dikuatkan (siswa & komponen nilai di bawah KKTP).
+5. Rencana Program Remedial Spesifik (untuk siswa belum tuntas) dan Program Pengayaan (untuk siswa di atas KKTP).
+6. Rekomendasi Strategi Pembelajaran Berikutnya (berbasis Pembelajaran Mendalam).
+7. Draf Kalimat Deskripsi Capaian Rapor (contoh capaian tertinggi & yang perlu bimbingan).
+
+Jangan pakai backtick html atau markdown.`;
+    }
+
+    // -----------------------------------------------------------------
+    // FALLBACK UMUM
+    // -----------------------------------------------------------------
+    else {
+      prompt = `Anda adalah asisten administrasi guru profesional di Indonesia.
+Buatkan dokumen "${jenis}" dalam format HTML bersih (tanpa markdown) untuk:
+- Mapel: ${mapel}
+- Kelas/Fase: ${kelas || "-"} / ${fase || "-"}
+- Topik: ${topik || "-"}
+- Detail: ${detail || "-"}`;
+    }
+
+    // Panggil Gemini API dengan fallback otomatis antar model
+    let lastError = null;
+    for (const modelName of MODEL_CANDIDATES) {
+      try {
+        const genConfig = {
+          temperature: wantJson ? 0.35 : 0.65,
+          maxOutputTokens: 16384,
+        };
+        if (wantJson) {
+          genConfig.responseMimeType = "application/json";
+        }
+
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: genConfig,
+            }),
+          }
+        );
+
+        const data = await res.json();
+        if (!res.ok) {
+          lastError = `[${modelName}] ${data?.error?.message || "HTTP " + res.status}`;
+          continue;
+        }
+
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        if (!rawText) {
+          lastError = `[${modelName}] Respons kosong dari AI.`;
+          continue;
+        }
+
+        if (jenis === "ATP") {
+          const parsed = safeParseJson(rawText);
+          let items = Array.isArray(parsed)
+            ? parsed
+            : Array.isArray(parsed?.items)
+            ? parsed.items
+            : Array.isArray(parsed?.atp)
+            ? parsed.atp
+            : Array.isArray(parsed?.data)
+            ? parsed.data
+            : [];
+          if (!items.length) {
+            lastError = `[${modelName}] AI tidak mengembalikan array TP.`;
+            continue;
+          }
+          return jsonResponse({ items, modelUsed: modelName });
+        }
+
+        if (jenis === "PROTA_PROMES") {
+          const parsed = safeParseJson(rawText);
+          if (parsed && parsed.html) {
+            return jsonResponse({
+              result: stripCodeFences(parsed.html),
+              prosemMap: Array.isArray(parsed.prosemMap) ? parsed.prosemMap : [],
+              modelUsed: modelName,
+            });
+          }
+          return jsonResponse({
+            result: stripCodeFences(rawText),
+            prosemMap: [],
+            modelUsed: modelName,
+          });
+        }
+
+        return jsonResponse({
+          result: stripCodeFences(rawText),
+          modelUsed: modelName,
+        });
+      } catch (err) {
+        lastError = `[${modelName}] ${err.message}`;
+      }
+    }
+
+    throw new Error(lastError || "Semua model Gemini AI sedang sibuk. Coba lagi sebentar lagi.");
   } catch (err) {
-    return new Response(JSON.stringify({ error: err.message }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
+    return jsonResponse({ error: err.message }, 500);
+  }
+}
+
+function jsonResponse(obj, status = 200) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function stripCodeFences(text) {
+  return String(text || "")
+    .replace(/^```(?:html|json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+}
+
+function safeParseJson(text) {
+  const cleaned = stripCodeFences(text);
+  try {
+    return JSON.parse(cleaned);
+  } catch (_) {
+    const objStart = cleaned.indexOf("{");
+    const objEnd = cleaned.lastIndexOf("}");
+    if (objStart !== -1 && objEnd > objStart) {
+      try {
+        return JSON.parse(cleaned.slice(objStart, objEnd + 1));
+      } catch (__) {}
+    }
+    const arrStart = cleaned.indexOf("[");
+    const arrEnd = cleaned.lastIndexOf("]");
+    if (arrStart !== -1 && arrEnd > arrStart) {
+      try {
+        return JSON.parse(cleaned.slice(arrStart, arrEnd + 1));
+      } catch (___) {}
+    }
+    return null;
   }
 }
